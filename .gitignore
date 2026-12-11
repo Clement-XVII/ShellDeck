@@ -1,0 +1,27 @@
+/target
+/node_modules
+/dist
+/release
+/src-tauri/gen/schemas
+*.tmp
+/src-tauri/binaries
+/rdp-helper/target
+/rdp-helper/testserver/target
+/test-results
+/playwright-report
+
+# Environnement local et secrets (ne jamais publier)
+/.claude
+.env
+.env.*
+!.env.mock
+*.key
+*.pem
+*.pfx
+.shelldeck-signing/
+
+# Fichiers d'éditeur et du système
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

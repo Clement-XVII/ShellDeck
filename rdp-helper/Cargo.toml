@@ -1,0 +1,41 @@
+# Client RDP de ShellDeck, exécuté dans un processus séparé (shelldeck-rdp.exe) : dépendances
+# cryptographiques propres (IronRDP), sans conflit avec celles du client SSH, et isolation en cas
+# de panne. Dialogue avec l'application par l'entrée et la sortie standard (voir src/main.rs).
+[package]
+name = "shelldeck-rdp"
+version = "0.5.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+bytes = "1"
+ironrdp-cliprdr = "0.9.0"
+ironrdp-connector = "0.12.0"
+ironrdp-core = "0.3.1"
+ironrdp-displaycontrol = "0.10.0"
+ironrdp-dvc = "0.10.0"
+ironrdp-graphics = "0.11.0"
+ironrdp-input = "0.9.0"
+ironrdp-pdu = "0.11.0"
+ironrdp-session = "0.13.0"
+ironrdp-svc = "0.10.0"
+ironrdp-tls = { version = "0.3.0", features = ["rustls"] }
+ironrdp-tokio = { version = "0.12.0", features = ["reqwest"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+smallvec = "1.16.6"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io-std", "net", "sync", "time"] }
+tracing = "0.1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_UI_Input_KeyboardAndMouse"] }

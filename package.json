@@ -1,0 +1,36 @@
+{
+  "name": "shelldeck",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "version": "0.5.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "node scripts/check-no-html.mjs && svelte-check --tsconfig ./tsconfig.json",
+    "audit:all": "npm audit --omit=dev && cargo audit",
+    "tauri": "tauri",
+    "dev:mock": "vite --mode mock --port 1421",
+    "test:ui": "playwright test",
+    "check:i18n": "node scripts/check-i18n.mjs"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "~2.12.5",
+    "@tauri-apps/plugin-clipboard-manager": "^2.2.2",
+    "@tauri-apps/plugin-dialog": "^2.2.1",
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/addon-search": "^0.15.0",
+    "@xterm/addon-webgl": "^0.18.0",
+    "@xterm/xterm": "^5.5.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.49.1",
+    "@sveltejs/vite-plugin-svelte": "^5.0.3",
+    "@tauri-apps/cli": "^2.5.0",
+    "@tsconfig/svelte": "^5.0.4",
+    "svelte": "^5.28.0",
+    "svelte-check": "^4.1.6",
+    "typescript": "~5.8.3",
+    "vite": "^6.3.5"
+  }
+}

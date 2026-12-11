@@ -1,0 +1,19 @@
+[package]
+name = "shelldeck-cli"
+description = "ShellDeck sans interface : actions de masse et sauvegardes planifiées (Planificateur de tâches, cron)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "shelldeck-cli"
+path = "src/main.rs"
+
+[dependencies]
+shelldeck-core = { path = "../shelldeck-core" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+clap = { version = "4", features = ["derive"] }
+rpassword = "7"
+uuid = { version = "1", features = ["v4"] }
+serde_json = "1"
+zeroize = "1"

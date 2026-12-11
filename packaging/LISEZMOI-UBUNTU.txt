@@ -1,0 +1,27 @@
+ShellDeck — version Ubuntu
+==========================
+
+Deux formats au choix :
+
+  ShellDeck_<version>_amd64.deb        Installation classique :
+                                         sudo apt install ./ShellDeck_*.deb
+                                       Lancement : menu Applications > ShellDeck (ou commande « shelldeck »).
+                                       Désinstallation : sudo apt remove shell-deck
+
+  ShellDeck_<version>_amd64.AppImage   Portable, sans installation :
+                                         chmod +x ShellDeck_*.AppImage && ./ShellDeck_*.AppImage
+                                       Ubuntu 22.04+ : si l'AppImage ne démarre pas, installez libfuse2
+                                         sudo apt install libfuse2      (22.04)
+                                         sudo apt install libfuse2t64   (24.04)
+
+Données : ~/.local/share/local.shelldeck.app (inventaire, coffre chiffré, clés d'hôte).
+Pour reprendre la configuration d'un poste Windows : Paramètres > Sauvegarde et restauration,
+exporter sur Windows (avec le coffre), restaurer sur Ubuntu.
+
+Spécificités Linux
+------------------
+- Ports série (/dev/ttyUSB0, /dev/ttyACM0 pour Arduino) : ajoutez votre compte au groupe dialout
+    sudo usermod -aG dialout $USER     puis fermez et rouvrez la session.
+- Pastilles d'état et moniteur réseau : le ping passe par la commande système « ping » ;
+  l'adresse MAC (ARP) est lue dans la table ARP du système.
+- Journal : lancer depuis un terminal avec  RUST_LOG=debug shelldeck

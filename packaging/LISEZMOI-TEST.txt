@@ -1,0 +1,43 @@
+﻿ShellDeck 0.3.1 — version de test Windows 11 ARM64
+=====================================================
+
+Contenu
+-------
+  ShellDeck-portable\ShellDeck.exe       Version portable : aucune installation, aucun droit administrateur.
+  ShellDeck-portable\shelldeck.portable  Marqueur : les données sont stockées dans le sous-dossier "data"
+                                         à côté de l'exécutable (supprimez ce fichier pour utiliser
+                                         %APPDATA%\local.shelldeck.app à la place).
+  ShellDeck_0.3.1_arm64-setup.exe        Installeur classique (par utilisateur, menu Démarrer, désinstallation).
+  shelldeck-cli.exe                      Version sans interface pour le Planificateur de tâches (voir CLI.md).
+  NOUVEAUTES-0.3.1.txt                   Changements de cette version.
+  SHA256SUMS.txt                         Empreintes SHA-256 des fichiers (Get-FileHash pour vérifier).
+
+Prérequis : Windows 11 ARM64 (WebView2 est déjà présent dans Windows 11).
+
+Avertissement SmartScreen
+-------------------------
+Les exécutables ne sont pas signés : Windows affichera « Windows a protégé votre ordinateur ».
+Cliquez sur « Informations complémentaires » puis « Exécuter quand même ».
+Si le zip a été téléchargé, débloquez-le d'abord : clic droit > Propriétés > Débloquer.
+
+À tester en priorité (nouveautés 0.3.1)
+---------------------------------------
+1. WinRM
+   - Fiche hôte > Protocole WinRM, adresse = nom DNS du serveur, utilisateur vide (compte courant)
+     ou DOMAINE\admin + mot de passe du coffre.
+   - Connecter : la console doit afficher l'invite [serveur]: PS C:\...>
+   - Actions de masse > Commande PowerShell (ex. « hostname; Get-Date ») sur 2-3 serveurs WinRM.
+   - Clic droit > Supervision et processus.
+   Si WinRM n'est pas actif sur le serveur : « Enable-PSRemoting -Force » en administrateur.
+2. Supervision (SSH Windows, SSH Linux, WinRM)
+   - Clic droit > Supervision et processus : « Première mesure en cours… » puis les tuiles en quelques secondes.
+   - En cas d'échec : noter le message affiché et le contenu de « Messages du poste ».
+3. Cisco SG en action de masse
+   - Type de machine de l'hôte = Cisco.
+   - Actions de masse > Commande, interpréteur « shell par défaut », ex. « show version ».
+   - Ou Équipements réseau > script CLI.
+
+Retours utiles
+--------------
+- Message d'erreur exact (copie d'écran) et action effectuée.
+- Pour la supervision : le texte de « Messages du poste ».
