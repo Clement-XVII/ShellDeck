@@ -13,6 +13,7 @@
 //! * En mémoire, la clé dérivée et tous les secrets sont effacés (`zeroize`) au verrouillage
 //!   et à la destruction.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use argon2::{Algorithm as A2Alg, Argon2, Params, Version};
@@ -138,6 +139,33 @@ struct VaultData {
     credentials: Vec<Credential>,
     #[serde(default)]
     folders: Vec<VaultFolder>,
+    /// Clé auxiliaire aléatoire (32 octets, base64), créée au premier besoin : source des
+    /// sous-clés [`Vault::derive_subkey`] (facteurs A2F, politique de l'agent, intégrité de
+    /// l'inventaire). Indépendante du mot de passe maître : elle survit à son changement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    aux_key: Option<Secret>,
+    /// Ancres anti-retour arrière des fichiers scellés hors du coffre (facteurs A2F, politique et
+    /// jetons de l'agent) : SHA-256 du dernier contenu écrit par ShellDeck. Voir [`crate::anchor`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    anchors: BTreeMap<String, Anchor>,
+}
+
+/// Ancre d'un fichier scellé : empreinte du contenu en vigueur et, pendant une écriture (entre
+/// l'annonce et la confirmation), empreinte du contenu en cours d'écriture. `seq` croît à chaque
+/// changement : deux processus qui enregistrent le coffre gardent l'ancre la plus récente.
+#[derive(Clone, Serialize, Deserialize, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Anchor {
+    pub seq: u64,
+    pub current: Option<String>,
+    pub pending: Option<String>,
+}
+
+/// Lecture partielle du coffre : seulement les ancres.
+#[derive(Deserialize, Default)]
+struct AnchorsOnly {
+    #[serde(default)]
+    anchors: BTreeMap<String, Anchor>,
 }
 
 /// Dossier du coffre (regroupe des mots de passe et clés, par ex. par serveur).
@@ -277,6 +305,47 @@ pub fn seal_envelope(format: &str, version: u32, plain: &[u8], password: &str) -
     Ok(serde_json::to_vec_pretty(&file)?)
 }
 
+/// Scelle `plain` avec une clé symétrique (sous-clé du coffre) : XChaCha20-Poly1305, en-tête
+/// `format/version` authentifié. Pour les fichiers lus sans ressaisie du mot de passe
+/// (facteurs A2F, politique de l'agent) quand le coffre est déverrouillé.
+pub fn seal_with_key(format: &str, version: u32, plain: &[u8], key: &[u8; 32]) -> Result<Vec<u8>> {
+    let mut nonce = [0u8; 24];
+    OsRng.fill_bytes(&mut nonce);
+    let aad = format!("{format}/{version}|subkey").into_bytes();
+    let ct = XChaCha20Poly1305::new(key.into())
+        .encrypt(XNonce::from_slice(&nonce), Payload { msg: plain, aad: &aad })
+        .map_err(|_| CoreError::Other("échec du chiffrement".into()))?;
+    Ok(serde_json::to_vec_pretty(&serde_json::json!({
+        "format": format,
+        "version": version,
+        "nonce": B64.encode(nonce),
+        "ciphertext": B64.encode(ct),
+    }))?)
+}
+
+/// Ouvre un fichier [`seal_with_key`]. Format ou version inattendus, altération ou mauvaise clé :
+/// erreur (échec fermé).
+pub fn open_with_key(format: &str, version: u32, bytes: &[u8], key: &[u8; 32]) -> Result<Zeroizing<Vec<u8>>> {
+    let v: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| CoreError::Invalid("fichier scellé illisible".into()))?;
+    if v["format"] != format || v["version"] != version {
+        return Err(CoreError::Invalid("format de fichier scellé non reconnu".into()));
+    }
+    let dec = |k: &str| v[k].as_str().and_then(|s| B64.decode(s).ok());
+    let (Some(nonce), Some(ct)) = (dec("nonce"), dec("ciphertext")) else {
+        return Err(CoreError::Invalid("fichier scellé altéré".into()));
+    };
+    if nonce.len() != 24 {
+        return Err(CoreError::Invalid("fichier scellé altéré".into()));
+    }
+    let aad = format!("{format}/{version}|subkey").into_bytes();
+    Ok(Zeroizing::new(
+        XChaCha20Poly1305::new(key.into())
+            .decrypt(XNonce::from_slice(&nonce), Payload { msg: &ct, aad: &aad })
+            .map_err(|_| CoreError::Invalid("fichier scellé altéré ou clé différente".into()))?,
+    ))
+}
+
 /// Ouvre une enveloppe [`seal_envelope`] ; toute altération donne `BadPassword`.
 pub fn open_envelope(format: &str, version: u32, bytes: &[u8], password: &str) -> Result<Zeroizing<Vec<u8>>> {
     let file: VaultFile =
@@ -359,6 +428,52 @@ impl Vault {
         Ok(())
     }
 
+/// Sous-clé de 32 octets propre à un usage (`purpose`, ex. « shelldeck-factors-v1 »), dérivée
+    /// par HMAC-SHA256 de la clé auxiliaire du coffre. Coffre déverrouillé requis ; la clé
+    /// auxiliaire est créée et enregistrée au premier appel.
+    pub fn derive_subkey(&mut self, purpose: &str) -> Result<Zeroizing<[u8; 32]>> {
+        use hmac::{Hmac, Mac};
+        if self.state()?.data.aux_key.is_none() {
+            let mut k = Zeroizing::new([0u8; 32]);
+            OsRng.fill_bytes(k.as_mut());
+            self.unlocked.as_mut().ok_or(CoreError::VaultLocked)?.data.aux_key = Some(Secret::new(B64.encode(k.as_ref())));
+            self.persist()?;
+        }
+        let raw = Zeroizing::new(
+            B64.decode(self.state()?.data.aux_key.as_ref().map(|s| s.expose()).unwrap_or_default())
+                .map_err(|_| CoreError::Invalid("clé auxiliaire du coffre illisible".into()))?,
+        );
+        let mut mac = <Hmac<sha2::Sha256> as Mac>::new_from_slice(&raw)
+            .map_err(|_| CoreError::Other("dérivation de clé impossible".into()))?;
+        mac.update(b"shelldeck-subkey|");
+        mac.update(purpose.as_bytes());
+        let out = mac.finalize().into_bytes();
+        let mut key = Zeroizing::new([0u8; 32]);
+        key.copy_from_slice(&out);
+        Ok(key)
+    }
+
+    /// Toutes les valeurs secrètes du coffre (mots de passe, clés privées, passphrases), pour le
+    /// masquage par valeur exacte. Coffre verrouillé : liste vide. Le mot de passe maître n'y
+    /// figure jamais (il n'est pas conservé).
+    pub fn secret_values(&self) -> Vec<Zeroizing<String>> {
+        let Some(u) = self.unlocked.as_ref() else { return Vec::new() };
+        let mut out = Vec::new();
+        for c in &u.data.credentials {
+            match &c.secret {
+                CredentialSecret::Password { password, .. } => out.push(Zeroizing::new(password.expose().to_string())),
+                CredentialSecret::SshKey { private_key, passphrase, .. } => {
+                    out.push(Zeroizing::new(private_key.expose().to_string()));
+                    if let Some(p) = passphrase {
+                        out.push(Zeroizing::new(p.expose().to_string()));
+                    }
+                }
+            }
+        }
+        out.retain(|s| !s.trim().is_empty());
+        out
+    }
+
     /// Verrouille : la clé dérivée et les secrets déchiffrés sont effacés (Drop + zeroize).
     pub fn lock(&mut self) {
         self.unlocked = None;
@@ -388,10 +503,78 @@ impl Vault {
         self.unlocked.as_ref().ok_or(CoreError::VaultLocked)
     }
 
-    fn persist(&self) -> Result<()> {
+    fn persist(&mut self) -> Result<()> {
+        // Ancres écrites entre-temps par un autre processus (CLI) : la plus récente est gardée.
+        self.refresh_anchors();
         let u = self.state()?;
         atomic_write(&self.path, &seal(&u.data, &u.kdf, &u.key)?)?;
         Ok(())
+    }
+
+    /// Fusionne les ancres du fichier du coffre (s'il est chiffré avec la même clé) dans celles
+    /// en mémoire : pour chaque nom, la séquence la plus haute l'emporte. Au mieux : un fichier
+    /// illisible ou d'une autre clé (mot de passe changé ailleurs) est ignoré.
+    fn refresh_anchors(&mut self) {
+        let Some(u) = self.unlocked.as_mut() else { return };
+        let Ok(bytes) = std::fs::read(&self.path) else { return };
+        let Ok(file) = serde_json::from_slice::<VaultFile>(&bytes) else { return };
+        if file.format != "shelldeck-vault" || file.version != 1 || file.kdf.aad() != u.kdf.aad() {
+            return;
+        }
+        let (Ok(nonce), Ok(ct)) = (B64.decode(&file.nonce), B64.decode(&file.ciphertext)) else { return };
+        if nonce.len() != 24 {
+            return;
+        }
+        let aad = file.kdf.aad();
+        let Ok(plain) = XChaCha20Poly1305::new(u.key.as_ref().into()).decrypt(XNonce::from_slice(&nonce), Payload { msg: &ct, aad: &aad }) else {
+            return;
+        };
+        let plain = Zeroizing::new(plain);
+        let Ok(disk) = serde_json::from_slice::<AnchorsOnly>(&plain) else { return };
+        for (name, a) in disk.anchors {
+            let cur = u.data.anchors.entry(name).or_default();
+            if a.seq > cur.seq {
+                *cur = a;
+            }
+        }
+    }
+
+    /// Ancre du fichier scellé `name` (relue sur le disque). Coffre verrouillé : erreur.
+    pub fn anchor(&mut self, name: &str) -> Result<Anchor> {
+        self.state()?;
+        self.refresh_anchors();
+        Ok(self.state()?.data.anchors.get(name).cloned().unwrap_or_default())
+    }
+
+    /// Annonce l'écriture du contenu d'empreinte `sha` (avant l'écriture du fichier).
+    pub fn anchor_begin(&mut self, name: &str, sha: &str) -> Result<()> {
+        self.state()?;
+        self.refresh_anchors();
+        let u = self.unlocked.as_mut().ok_or(CoreError::VaultLocked)?;
+        let a = u.data.anchors.entry(name.to_string()).or_default();
+        a.pending = Some(sha.to_string());
+        a.seq += 1;
+        self.persist()
+    }
+
+    /// Confirme que le fichier `name` contient désormais le contenu d'empreinte `sha`.
+    pub fn anchor_commit(&mut self, name: &str, sha: &str) -> Result<()> {
+        self.state()?;
+        self.refresh_anchors();
+        let u = self.unlocked.as_mut().ok_or(CoreError::VaultLocked)?;
+        let a = u.data.anchors.entry(name.to_string()).or_default();
+        if a.current.as_deref() == Some(sha) && a.pending.is_none() {
+            return Ok(());
+        }
+        a.current = Some(sha.to_string());
+        a.pending = None;
+        a.seq += 1;
+        self.persist()
+    }
+
+    /// Chemin du fichier du coffre.
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     pub fn list(&self) -> Result<Vec<CredentialSummary>> {
@@ -629,9 +812,12 @@ impl Vault {
         if self.exists() {
             return self.import_backup_bytes(bytes, password);
         }
-        let (data, kdf, key) = open(bytes, password)?;
+        let (mut data, kdf, key) = open(bytes, password)?;
         let n = data.credentials.len();
-        atomic_write(&self.path, bytes)?;
+        // Les ancres d'une copie ancienne ne correspondent plus aux fichiers scellés actuels :
+        // elles sont recréées à la prochaine ouverture de chacun.
+        data.anchors.clear();
+        atomic_write(&self.path, &seal(&data, &kdf, &key)?)?;
         self.unlocked = Some(Unlocked { key, kdf, data });
         Ok(n)
     }

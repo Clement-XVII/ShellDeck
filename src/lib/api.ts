@@ -353,6 +353,25 @@ export interface UpdateInfo { version: string; current: string; notes: string | 
 export interface UpdateProgress { downloaded: number; total: number | null }
 export interface LapsPassword { computer: string; account: string; password: string; expires: string | null; source: string }
 
+/** Réglages de verrouillage conservés côté backend (`security.json`). */
+export interface SecuritySettings {
+  idleMinutes: number;
+  closeSessionsOnLock: boolean;
+  /** Verrouillage au retrait de la clé FIDO2 (voir `keywatchApi`). */
+  lockOnKeyRemoval: boolean;
+  /** Clés surveillées (identités USB copiées du magasin des facteurs). */
+  watchedKeys: KeyPresence[];
+  /** Second facteur exigé au déverrouillage du coffre. */
+  require2faUnlock: boolean;
+}
+export type LockReason = "idle" | "manual" | "keyRemoved" | "agentPolicyTamper" | "tooManyFailures" | "shutdown";
+/** Événement `security-locked` émis par le backend à chaque verrouillage. */
+export interface SecurityLocked {
+  reason: LockReason;
+  cancelledJobs: number;
+  sessionsClosed: boolean;
+}
+
 export const api = {
   /** Boîte de dialogue native ouverte côté Rust : renvoie un jeton d'accès au fichier choisi (S11). */
   pickPath: (kind: "open" | "save" | "folder", title: string, defaultName?: string, filters?: FileFilter[]) =>
@@ -383,8 +402,14 @@ export const api = {
 
   vaultStatus: () => invoke<{ exists: boolean; unlocked: boolean }>("vault_status"),
   vaultCreate: (password: string) => invoke<void>("vault_create", { password }),
-  vaultUnlock: (password: string) => invoke<void>("vault_unlock", { password }),
+  /** `secondFactor` non nul : coffre encore verrouillé, utiliser plutôt `unlockVault` (unlock2fa.svelte.ts). */
+  vaultUnlock: (password: string) => invoke<UnlockOutcome>("vault_unlock", { password }),
   vaultLock: () => invoke<void>("vault_lock"),
+  /** Verrouillage piloté par le backend (C1) : activité, délai d'inactivité, fermeture des sessions. */
+  activityPing: () => invoke<void>("activity_ping"),
+  securityGet: () => invoke<SecuritySettings>("security_get"),
+  securitySetIdle: (minutes: number) => invoke<SecuritySettings>("security_set_idle", { minutes }),
+  securitySetCloseSessions: (enabled: boolean) => invoke<SecuritySettings>("security_set_close_sessions", { enabled }),
   vaultChangePassword: (current: string, next: string) =>
     invoke<void>("vault_change_password", { current, new: next }),
   vaultExport: (token: string, password: string) => invoke<void>("vault_export", { token, password }),
@@ -418,8 +443,9 @@ export const api = {
     }),
   serialListPorts: () => invoke<SerialPortInfo[]>("serial_list_ports"),
 
-  massRun: (hostIds: string[], action: MassAction, limit: number, trustUnknown: boolean, maxAuthFailures: number, waves: WavePlan | null, onEvent: Channel<MassEvent>) =>
-    invoke<string>("mass_run", { hostIds, action, limit, trustUnknown, maxAuthFailures, waves, onEvent }),
+  /** `confirmProduction` : à n'envoyer qu'après la confirmation renforcée (refus côté Rust sinon). */
+  massRun: (hostIds: string[], action: MassAction, limit: number, trustUnknown: boolean, maxAuthFailures: number, waves: WavePlan | null, onEvent: Channel<MassEvent>, confirmProduction = false) =>
+    invoke<string>("mass_run", { hostIds, action, limit, trustUnknown, maxAuthFailures, waves, onEvent, confirmProduction }),
   jobNextWave: (id: string) => invoke<void>("job_next_wave", { id }),
   jobCancel: (id: string) => invoke<void>("job_cancel", { id }),
   historySetOptions: (logOutput: boolean, redact: boolean) => invoke<void>("history_set_options", { logOutput, redact }),
@@ -534,5 +560,182 @@ export const api = {
   localRoots: () => invoke<string[]>("local_roots"),
   localHome: () => invoke<string>("local_home"),
 };
+
+// ---- Double authentification (A2F) ----
+export type FactorKind = "totp" | "fido2" | "hello" | "backup";
+/** Clé FIDO USB (VID:PID, numéro de série si exposé). */
+export interface KeyPresence { vid: number; pid: number; serial: string | null; product: string | null }
+export interface FactorInfo {
+  id: string;
+  kind: FactorKind;
+  label: string;
+  created: string;
+  /** FIDO2 ou Windows Hello. */
+  strong: boolean;
+  device: KeyPresence | null;
+  /** Codes de secours restants. */
+  remaining: number | null;
+  /** FIDO2 : « PIN de la clé exigé » (vérification de l'utilisateur). */
+  userVerification?: boolean | null;
+}
+/** `fido2Uv` : option « PIN de la clé exigé » disponible (Windows ; pas avec U2F sous Linux). */
+export interface FactorsAvailability { hello: boolean; fido2: boolean; fido2Uv?: boolean; devices: KeyPresence[]; lockedUntil: string | null }
+/** Secret affiché une seule fois ; `qr` : modules sombres, rendus en <rect> SVG. */
+export interface TotpEnrollment { id: string; secretBase32: string; otpauthUri: string; qr: boolean[][] }
+/** Preuve : code saisi (TOTP, secours) ou dialogue système déclenché côté Rust (FIDO2, Hello). */
+export type FactorResponse =
+  | { kind: "totp"; code: string }
+  | { kind: "backup"; code: string }
+  | { kind: "fido2"; factorId: string }
+  | { kind: "hello"; factorId: string };
+export interface Verified { factorId: string; kind: FactorKind; strong: boolean }
+
+export const factorsApi = {
+  list: () => invoke<FactorInfo[]>("factors_list"),
+  availability: () => invoke<FactorsAvailability>("factors_availability"),
+  totpBegin: (label: string, master: string, proof: FactorResponse | null) => invoke<TotpEnrollment>("factors_totp_begin", { label, master, proof }),
+  totpConfirm: (id: string, code: string) => invoke<FactorInfo>("factors_totp_confirm", { id, code }),
+  backupGenerate: (master: string, proof: FactorResponse | null) => invoke<string[]>("factors_backup_generate", { master, proof }),
+  fido2Enroll: (label: string, master: string, proof: FactorResponse | null, userVerification?: boolean) =>
+    invoke<FactorInfo>("factors_fido2_enroll", { label, master, proof, userVerification: userVerification ?? null }),
+  fido2Bind: (id: string, device: KeyPresence) => invoke<FactorInfo>("factors_fido2_bind", { id, device }),
+  helloEnroll: (label: string, master: string, proof: FactorResponse | null) => invoke<FactorInfo>("factors_hello_enroll", { label, master, proof }),
+  remove: (id: string, master: string, proof: FactorResponse | null) => invoke<void>("factors_remove", { id, master, proof }),
+  /** Approbation liée au contenu affiché : `payloadDigestHex` = SHA-256 (hex) de ce contenu. */
+  verify: (purpose: string, payloadDigestHex: string, response: FactorResponse) => invoke<Verified>("factors_verify", { purpose, payloadDigestHex, response }),
+};
+
+// ---- A2F au déverrouillage, verrouillage au retrait de la clé ----
+export interface SecondFactorPrompt {
+  factors: FactorInfo[];
+  /** Clé de sécurité absente : codes de secours seulement (bris de glace). */
+  backupOnly: boolean;
+  keyAbsent: boolean;
+  expiresInSecs: number;
+  lockedUntil: string | null;
+}
+export interface UnlockOutcome { secondFactor: SecondFactorPrompt | null }
+export interface KeywatchStatus {
+  enabled: boolean;
+  active: boolean;
+  suspended: boolean;
+  watched: { key: KeyPresence; present: boolean }[];
+  /** null : coffre verrouillé. */
+  enrolled: KeyPresence[] | null;
+  error: string | null;
+}
+export const keywatchApi = {
+  status: () => invoke<KeywatchStatus>("keywatch_status"),
+  setKeyRemovalLock: (enabled: boolean, master: string, proof: FactorResponse | null) =>
+    invoke<SecuritySettings>("security_set_key_removal_lock", { enabled, master, proof }),
+  setUnlock2fa: (enabled: boolean, master: string, proof: FactorResponse | null) =>
+    invoke<SecuritySettings>("security_set_unlock_2fa", { enabled, master, proof }),
+  unlockSecondFactor: (response: FactorResponse) => invoke<void>("vault_unlock_second_factor", { response }),
+  unlockCancel: () => invoke<void>("vault_unlock_cancel"),
+};
+
+
+// ---- Pont « Agent IA » (src-tauri/src/agent.rs) ----
+export type AgentMode = "readOnly" | "approveEach" | "autoAllowlist";
+export type AgentInterpreter = "raw" | "pwsh" | "powershell";
+export interface AllowRule { pattern: string; prefix: boolean; write: boolean; interpreter: AgentInterpreter | null }
+export interface AgentLimits {
+  hostsPerCall: number; callsPerMinute: number; maxOutputBytes: number;
+  maxTimeoutSecs: number; leaseMinutes: number; approvalTtlSecs: number;
+}
+export const defaultAgentLimits = (): AgentLimits => ({ hostsPerCall: 1, callsPerMinute: 20, maxOutputBytes: 65536, maxTimeoutSecs: 300, leaseMinutes: 30, approvalTtlSecs: 60 });
+/** Politique saisie (résolue en UUID côté Rust à l'enregistrement). */
+export interface AgentPolicyInput {
+  hosts: string[]; tags: string[]; folders: string[];
+  /** Hôtes à retirer de la liste épinglée production (refusé s'ils sont encore production). */
+  unpin: string[];
+  mode: AgentMode; allowlist: AllowRule[]; limits: AgentLimits;
+  credentialFolder: string | null; decoys: string[];
+  runbookSigners: string[]; readOnlyRunbooks: string[];
+  /** Toujours false : non pris en charge (production invisible). */
+  exposeProdReadonlyFacts: boolean;
+}
+export interface RunbookPin { name: string; sha256: string }
+export interface AgentPolicy {
+  scope: string[]; scopeTags: string[]; scopeFolders: string[]; pinnedProduction: string[];
+  mode: AgentMode; allowlist: AllowRule[]; limits: AgentLimits; credentialFolder: string | null;
+  decoys: string[]; runbookSigners: string[]; readOnlyRunbooks: RunbookPin[];
+  exposeProdReadonlyFacts: boolean; savedAt: string; effectiveAt: string;
+  /** Adresses (normalisées) de production épinglées à l'enregistrement. */
+  pinnedProductionAddresses?: string[];
+  /** Empreintes du périmètre (hôte → SHA-256) : toute modification exige un ré-enregistrement. */
+  scopeFingerprints?: Record<string, string>;
+  credentialFolderFingerprint?: string | null;
+}
+export interface AgentPolicyView { active: AgentPolicy | null; pending: AgentPolicy | null; state: "missing" | "ok" | "tampered" }
+export interface AgentPolicySaveOutcome { policy: AgentPolicy; widened: boolean; effectiveAt: string; warnings: string[] }
+export type AgentAlertKind =
+  | "prodAttempt" | "outOfScope" | "decoy" | "tooManyFailures" | "bindingMismatch"
+  | "policyTamper" | "inventoryTamper" | "backdoorPattern" | "rateLimited" | "scopeChanged" | "tokenRevoked";
+export interface AgentAlert { id: string; time: string; kind: AgentAlertKind; agent: string | null; message: string }
+export type AgentCutReason = "manual" | "lock" | "leaseExpired" | "decoy" | "tooManyFailures" | "policyTamper" | "inventoryTamper" | "serverStopped";
+export interface AgentPeer { pid: number | null; exe: string | null; agent: string | null; lastSeen: string; calls: number }
+export type IntegrityState = "unknown" | "ok" | "unverified" | "tampered";
+export interface AgentStatus {
+  enabled: boolean; leaseUntil: string | null; leaseRemainingSecs: number | null; endpoint: string | null;
+  peers: AgentPeer[]; pendingApprovals: number; running: number; alerts: AgentAlert[];
+  lastCut: { reason: AgentCutReason; time: string } | null;
+  vaultUnlocked: boolean; defaultEndpoint: string;
+  policy: { state: "locked" | "missing" | "ok" | "tampered"; mode: AgentMode | null; scopeCount: number; pendingAt: string | null };
+  integrity: IntegrityState;
+}
+export interface AgentTokenInfo {
+  id: string; name: string; fingerprint: string; created: string; lastUsed: string | null;
+  revoked: boolean; revokedAt: string | null; bindExe: boolean; boundExe: string | null; bound: boolean;
+}
+/** `token` n'est renvoyé qu'à la création : à afficher une seule fois. */
+export interface AgentNewToken { info: AgentTokenInfo; token: string }
+export interface AgentApproval {
+  id: string; agent: string; tokenFingerprint: string; host: string; hostId: string;
+  tool: "run_command" | "run_runbook"; runbook: string | null;
+  /** Commande complète ; `commandVisible` : caractères de contrôle / Unicode ambigus rendus visibles. */
+  command: string; commandVisible: string; interpreter: AgentInterpreter; timeoutSecs: number;
+  created: string; expires: string; digest: string; reinforced: boolean; findings: string[];
+}
+export interface AgentActivity {
+  id: string; time: string; agent: string | null; tokenFingerprint: string; tool: string; host: string | null;
+  command: string | null; commandSha256: string | null;
+  decision: "allowed" | "approved" | "refused" | "rejected" | "expired" | "failed" | "abandoned";
+  reason: string | null; approverFactor: string | null; outputSha256: string | null; durationMs: number; exitCode: number | null;
+}
+export type RunbookParamKind = "string" | "integer" | "boolean" | "enum";
+export interface RunbookParam { name: string; kind: RunbookParamKind; description: string; values: string[]; pattern: string | null; maxLength: number | null }
+export interface Runbook { name: string; description: string; interpreter: AgentInterpreter; script: string; timeoutSecs: number; params: RunbookParam[]; sha256: string }
+export interface RunbookSet { runbooks: Runbook[]; signer: string | null; trusted: boolean; error: string | null }
+export type McpClient = "hermes" | "claude" | "codex";
+export interface McpSnippet { client: McpClient; command: string; args: string[]; found: boolean; format: "yaml" | "json" | "toml"; configFile: string; text: string }
+
+export const agentApi = {
+  status: () => invoke<AgentStatus>("agent_status"),
+  policyGet: () => invoke<AgentPolicyView>("agent_policy_get"),
+  policySave: (policy: AgentPolicyInput, masterPassword: string, factorResponse: FactorResponse) =>
+    invoke<AgentPolicySaveOutcome>("agent_policy_save", { policy, masterPassword, factorResponse }),
+  policyCancelPending: () => invoke<boolean>("agent_policy_cancel_pending"),
+  enable: (leaseMinutes: number, masterPassword: string, factorResponse: FactorResponse) =>
+    invoke<AgentStatus>("agent_enable", { leaseMinutes, masterPassword, factorResponse }),
+  /** Arrêt d'urgence : aucune authentification. */
+  cut: () => invoke<void>("agent_cut"),
+  tokens: () => invoke<AgentTokenInfo[]>("agent_tokens"),
+  tokenCreate: (name: string, bindExe: boolean, masterPassword: string, factorResponse: FactorResponse) =>
+    invoke<AgentNewToken>("agent_token_create", { name, bindExe, masterPassword, factorResponse }),
+  tokenRevoke: (id: string) => invoke<AgentTokenInfo>("agent_token_revoke", { id }),
+  approvals: () => invoke<AgentApproval[]>("agent_approvals"),
+  approve: (id: string, factorResponse: FactorResponse) => invoke<AgentApproval>("agent_approve", { id, factorResponse }),
+  reject: (id: string) => invoke<void>("agent_reject", { id }),
+  activity: (limit?: number) => invoke<AgentActivity[]>("agent_activity", { limit: limit ?? null }),
+  alertsClear: () => invoke<void>("agent_alerts_clear"),
+  inventoryTrust: (masterPassword: string, factorResponse: FactorResponse) =>
+    invoke<IntegrityState>("agent_inventory_trust", { masterPassword, factorResponse }),
+  runbooks: () => invoke<RunbookSet>("agent_runbooks"),
+  runbooksImport: (token: string) => invoke<RunbookSet>("agent_runbooks_import", { token }),
+  mcpSnippet: (client: McpClient) => invoke<McpSnippet>("agent_mcp_snippet", { client }),
+};
+/** Évènements : `agent-alert` (AgentAlert), `agent-cut` ({ reason }), `agent-approvals`, `agent-activity`
+ * (AgentActivity), `inventory-tampered` (AgentAlert), `inventory-remac`. */
 
 export { Channel };

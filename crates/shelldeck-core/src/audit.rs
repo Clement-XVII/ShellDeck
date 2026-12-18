@@ -4,7 +4,7 @@
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -18,6 +18,10 @@ pub struct AuditEntry {
     pub time: chrono::DateTime<chrono::Utc>,
     /// Compte Windows / Unix qui utilise l'application.
     pub actor: String,
+    /// Appelant structuré (C7) : `agent:<nom>`, `ui`, `cli`. Absent des entrées antérieures :
+    /// l'empreinte d'une entrée sans appelant est calculée exactement comme avant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<String>,
     pub action: String,
     pub target: String,
     pub detail: String,
@@ -26,7 +30,13 @@ pub struct AuditEntry {
 }
 
 fn digest(e: &AuditEntry) -> String {
-    let body = format!("{}|{}|{}|{}|{}|{}|{}", e.seq, e.time.to_rfc3339(), e.actor, e.action, e.target, e.detail, e.prev);
+    let mut body = format!("{}|{}|{}|{}|{}|{}|{}", e.seq, e.time.to_rfc3339(), e.actor, e.action, e.target, e.detail, e.prev);
+    // Champ ajouté (C7) : couvert par l'empreinte quand il est présent ; les anciennes entrées
+    // (sans appelant) gardent leur empreinte d'origine, la chaîne existante reste vérifiable.
+    if let Some(c) = &e.caller {
+        body.push_str("|caller=");
+        body.push_str(c);
+    }
     Sha256::digest(body.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -34,6 +44,8 @@ pub struct AuditLog {
     path: PathBuf,
     state: Mutex<(u64, String)>,
     actor: String,
+    /// Masquage par valeur exacte des secrets du coffre (C4) appliqué à `detail`.
+    masker: OnceLock<Arc<RwLock<crate::redact::SecretMasker>>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -53,7 +65,20 @@ impl AuditLog {
         let path = dir.join("audit.jsonl");
         let last = Self::read(&path).last().map(|e| (e.seq, e.hash.clone())).unwrap_or((0, GENESIS.to_string()));
         let actor = std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "?".into());
-        AuditLog { path, state: Mutex::new(last), actor }
+        AuditLog { path, state: Mutex::new(last), actor, masker: OnceLock::new() }
+    }
+
+    /// Branche le dictionnaire des secrets du coffre (partagé, reconstruit par l'application).
+    pub fn set_masker(&self, masker: Arc<RwLock<crate::redact::SecretMasker>>) {
+        let _ = self.masker.set(masker);
+    }
+
+    /// Masquage d'un texte destiné au journal : valeurs du coffre si connues, puis motifs courants.
+    fn mask(&self, s: &str) -> String {
+        match self.masker.get() {
+            Some(m) => m.read().unwrap_or_else(|p| p.into_inner()).mask(s),
+            None => crate::history::redact(s),
+        }
     }
 
     /// Dernière entrée (lecture de la fin du fichier seulement).
@@ -76,6 +101,16 @@ impl AuditLog {
 
     /// Ajoute une entrée (les erreurs d'écriture sont journalisées, jamais bloquantes).
     pub fn log(&self, action: &str, target: &str, detail: &str) {
+        self.append(None, action, target, detail)
+    }
+
+    /// Comme [`AuditLog::log`], avec un appelant structuré (C7) : `agent:<nom>`, `ui`, `cli`.
+    pub fn log_as(&self, caller: &str, action: &str, target: &str, detail: &str) {
+        let caller: String = caller.chars().filter(|c| !c.is_control()).take(120).collect();
+        self.append(Some(caller), action, target, detail)
+    }
+
+    fn append(&self, caller: Option<String>, action: &str, target: &str, detail: &str) {
         let mut st = self.state.lock().unwrap();
         // Un autre processus (CLI, autre fenêtre) a pu écrire depuis : on repart de la dernière entrée du fichier.
         if let Some(last) = Self::last_entry(&self.path) {
@@ -85,9 +120,10 @@ impl AuditLog {
             seq: st.0 + 1,
             time: chrono::Utc::now(),
             actor: self.actor.clone(),
+            caller,
             action: action.chars().take(80).collect(),
             target: target.chars().take(200).collect(),
-            detail: crate::history::redact(&detail.chars().take(2000).collect::<String>()),
+            detail: self.mask(&detail.chars().take(2000).collect::<String>()),
             prev: st.1.clone(),
             hash: String::new(),
         };
@@ -186,5 +222,63 @@ mod tests {
         assert!(!b.verify().ok);
         let exported = b.export(None).unwrap();
         assert!(exported.contains("\"chainOk\": false"));
+    }
+
+    #[test]
+    fn caller_field_is_chained_and_old_entries_still_verify() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("audit.jsonl");
+        // Entrée au format antérieur (sans champ `caller`), telle qu'écrite par une ancienne version.
+        let mut old = AuditEntry {
+            seq: 1,
+            time: chrono::Utc::now(),
+            actor: "u".into(),
+            caller: None,
+            action: "session".into(),
+            target: "srv".into(),
+            detail: "ouverture".into(),
+            prev: GENESIS.into(),
+            hash: String::new(),
+        };
+        old.hash = digest(&old);
+        let line = serde_json::to_string(&old).unwrap();
+        assert!(!line.contains("caller"), "ancien format inchangé");
+        let legacy = format!(
+            "{}|{}|{}|{}|{}|{}|{}",
+            old.seq,
+            old.time.to_rfc3339(),
+            old.actor,
+            old.action,
+            old.target,
+            old.detail,
+            old.prev
+        );
+        let legacy: String = Sha256::digest(legacy.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(old.hash, legacy, "empreinte historique inchangée");
+        std::fs::write(&p, format!("{line}\n")).unwrap();
+        let a = AuditLog::open(dir.path());
+        assert!(a.verify().ok);
+        a.log_as("agent:hermes", "agent", "srv-02", "outil=run_command");
+        a.log("session", "srv-03", "ouverture");
+        let v = a.verify();
+        assert!(v.ok && v.entries == 3, "{v:?}");
+        assert_eq!(a.list(3)[1].caller.as_deref(), Some("agent:hermes"));
+        // L'appelant est couvert par l'empreinte : le modifier ou le retirer casse la chaîne.
+        let text = std::fs::read_to_string(&p).unwrap();
+        std::fs::write(&p, text.replace("agent:hermes", "ui")).unwrap();
+        assert_eq!(a.verify().broken_at, Some(2));
+        std::fs::write(&p, text.replace(",\"caller\":\"agent:hermes\"", "")).unwrap();
+        assert_eq!(a.verify().broken_at, Some(2));
+    }
+
+    #[test]
+    fn detail_masks_vault_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = AuditLog::open(dir.path());
+        a.set_masker(Arc::new(RwLock::new(crate::redact::SecretMasker::from_values(vec![zeroize::Zeroizing::new("C0ff3e-Pass".into())]))));
+        a.log("masse", "1 hôte", "commande : echo C0ff3e-Pass");
+        let d = &a.list(1)[0].detail;
+        assert!(!d.contains("C0ff3e-Pass") && d.contains("***"), "{d}");
+        assert!(a.verify().ok);
     }
 }

@@ -5,7 +5,7 @@
   import { app } from "./state.svelte";
   import { alertBox, confirm } from "./dialogs.svelte";
   import { dangerous, strongConfirm } from "./guard";
-  import { startJob } from "./mass.svelte";
+  import { mass, startJob } from "./mass.svelte";
   import { t } from "./i18n.svelte";
 
   let { mode, selected, trustUnknown, ensureVault }: {
@@ -29,9 +29,10 @@
     if (!(await confirm(t("Script CLI"), `${t("Envoyer {n} commande(s) à {h} équipement(s) ?", { n: lines.length, h: ssh.length })}\n\n${lines.slice(0, 12).join("\n")}`, false, t("Exécuter")))) return;
     const prod = ssh.filter((h) => h.production);
     const danger = lines.map(dangerous).find((d) => d);
-    if (prod.length && danger && !(await strongConfirm(t("Commande dangereuse en production"), t("{danger} sur {n} équipement(s) de production.", { danger, n: prod.length }), String(ssh.length)))) return;
+    const strong = !!(prod.length && danger);
+    if (strong && !(await strongConfirm(t("Commande dangereuse en production"), t("{danger} sur {n} équipement(s) de production.", { danger, n: prod.length }), String(ssh.length)))) return;
     await startJob(`${t("CLI")} : ${lines[0]}${lines.length > 1 ? " (+" + (lines.length - 1) + ")" : ""}`, ssh.map((h) => h.id),
-      { kind: "cli", lines, stopOnError, timeoutSecs }, trustUnknown);
+      { kind: "cli", lines, stopOnError, timeoutSecs }, trustUnknown, mass.waves, strong);
   }
 
   // ── Configurations ──

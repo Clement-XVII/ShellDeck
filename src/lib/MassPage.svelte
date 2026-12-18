@@ -299,13 +299,18 @@
       // Mode production (F16) : confirmation renforcée pour les commandes dangereuses.
       const prod = selected.filter((h) => h!.production && ids.includes(h!.id));
       const danger = dangerous(finalScript);
-      if (prod.length && danger && !(await strongConfirm(
-        t("Commande dangereuse en production"),
-        t("{danger} sur {n} hôte(s) de production : {names}.", { danger, n: prod.length, names: prod.slice(0, 5).map((h) => h!.name).join(", ") + (prod.length > 5 ? "…" : "") }),
-        String(ids.length),
-      ))) return;
+      // Confirmation renforcée déjà obtenue : transmise au backend (confirmProduction), sinon startJob la demande.
+      let prodOk = false;
+      if (prod.length && danger) {
+        if (!(await strongConfirm(
+          t("Commande dangereuse en production"),
+          t("{danger} sur {n} hôte(s) de production : {names}.", { danger, n: prod.length, names: prod.slice(0, 5).map((h) => h!.name).join(", ") + (prod.length > 5 ? "…" : "") }),
+          String(ids.length),
+        ))) return;
+        prodOk = true;
+      }
       const ex = toExec(interpreter, finalScript);
-      await startJob(label, ids, { kind: "command", interpreter: ex.interpreter, script: ex.script, timeoutSecs, whatIf: whatIf && interpreter !== "cmd" }, trustUnknown);
+      await startJob(label, ids, { kind: "command", interpreter: ex.interpreter, script: ex.script, timeoutSecs, whatIf: whatIf && interpreter !== "cmd" }, trustUnknown, mass.waves, prodOk);
     } else if (kind === "upload") {
       if (!localPath || !remoteDir.trim()) return;
       label = t("Envoi de {file} → {dir}", { file: localPath.split(/[\\/]/).pop() ?? "", dir: remoteDir });
@@ -318,12 +323,16 @@
         : t("Rechercher les mises à jour disponibles sur {n} poste(s) ?", { n: ids.length });
       if (!(await confirm(t("Windows Update"), msg, wuInstall && wuReboot, t("Lancer")))) return;
       const prodWu = selected.filter((h) => h!.production && ids.includes(h!.id));
-      if (wuInstall && wuReboot && prodWu.length && !(await strongConfirm(
-        t("Redémarrage de serveurs de production"),
-        t("{n} hôte(s) de production pourront redémarrer automatiquement.", { n: prodWu.length }),
-        String(ids.length),
-      ))) return;
-      await startJob(label, ids, { kind: "windowsUpdate", install: wuInstall, reboot: wuReboot }, trustUnknown);
+      let prodOk = false;
+      if (wuInstall && wuReboot && prodWu.length) {
+        if (!(await strongConfirm(
+          t("Redémarrage de serveurs de production"),
+          t("{n} hôte(s) de production pourront redémarrer automatiquement.", { n: prodWu.length }),
+          String(ids.length),
+        ))) return;
+        prodOk = true;
+      }
+      await startJob(label, ids, { kind: "windowsUpdate", install: wuInstall, reboot: wuReboot }, trustUnknown, mass.waves, prodOk);
     }
   }
 

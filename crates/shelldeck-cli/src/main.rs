@@ -6,6 +6,8 @@
 //! Déverrouillage du coffre, du plus sûr au plus pratique :
 //! 1. `--vault-prompt` : saisie masquée à l'invite (exécution manuelle) ;
 //! 2. mot de passe mémorisé par `unlock-setup`, chiffré DPAPI (même compte Windows, même poste) ;
+//!    refusé quand l'application exige la double authentification au déverrouillage : il faut alors
+//!    `--vault-prompt`, qui demande ensuite un code TOTP ou de secours ;
 //! 3. aucun : seuls les hôtes sans secret du coffre (agent SSH…) sont joignables.
 //!
 //! Le mot de passe maître n'est jamais lu depuis la ligne de commande ni une variable
@@ -137,6 +139,21 @@ fn default_data_dir() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".local/share").join(ID)
 }
 
+/// C6 : tant que le pont agent est actif dans l'application (témoin `agent-bridge.enabled`), la CLI
+/// refuse de mémoriser le mot de passe maître et d'ouvrir le coffre pour une action de masse.
+/// Garde indicative (le témoin peut être supprimé par un processus du même compte) : elle évite
+/// qu'un agent connecté au pont obtienne par la CLI ce que le pont lui refuse.
+fn agent_bridge_guard(dir: &std::path::Path, cmd: &Cmd) -> Result<(), String> {
+    let uses_vault = matches!(cmd, Cmd::UnlockSetup | Cmd::Run { .. } | Cmd::ConfigBackup { .. } | Cmd::Collect { .. });
+    if uses_vault && shelldeck_core::agent::bridge_marker_present(dir) {
+        return Err("le pont « Agent IA » est actif dans ShellDeck : unlock-setup et les actions de masse de la CLI sont \
+                    refusés tant qu'il l'est (coupez le pont dans l'onglet Agent, ou utilisez un compte de service et un \
+                    --data-dir dédié, voir packaging/CLI.md)"
+            .into());
+    }
+    Ok(())
+}
+
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
     eprintln!("Erreur : {msg}");
     ExitCode::from(2)
@@ -159,6 +176,10 @@ async fn main() -> ExitCode {
         Err(e) => return fail(e),
     };
     let audit = AuditLog::open(&dir);
+    if let Err(msg) = agent_bridge_guard(&dir, &cli.cmd) {
+        audit.log_as("cli", "cli", "pont agent", "commande refusée : pont agent actif");
+        return fail(msg);
+    }
 
     match &cli.cmd {
         Cmd::Hosts { select } => {
@@ -174,6 +195,14 @@ async fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Cmd::UnlockSetup => {
+            if shelldeck_core::unlock::second_factor_required(&dir) {
+                return fail(
+                    "la double authentification est exigée au déverrouillage du coffre (réglage de l'application) : \
+                     un mot de passe mémorisé la contournerait, la mémorisation est donc refusée. \
+                     Utilisez --vault-prompt (mot de passe puis code TOTP ou de secours à l'invite), \
+                     ou désactivez « A2F au déverrouillage » dans Réglages.",
+                );
+            }
             let pw = match rpassword::prompt_password("Mot de passe maître : ") {
                 Ok(p) => zeroize::Zeroizing::new(p),
                 Err(e) => return fail(e),
@@ -248,11 +277,18 @@ async fn main() -> ExitCode {
     };
 
     let mut vault = Vault::new(dir.join("vault.json"));
+    let second_factor = shelldeck_core::unlock::second_factor_required(&dir);
     let password = if cli.vault_prompt {
         match rpassword::prompt_password("Mot de passe maître : ") {
             Ok(p) => Some(zeroize::Zeroizing::new(p)),
             Err(e) => return fail(e),
         }
+    } else if second_factor {
+        // Le mot de passe mémorisé ne suffit plus : il contournerait le second facteur.
+        if shelldeck_core::unlock::blob_path(&dir).exists() {
+            eprintln!("Mot de passe mémorisé ignoré : la double authentification est exigée au déverrouillage (utilisez --vault-prompt).");
+        }
+        None
     } else {
         match shelldeck_core::unlock::load(&dir) {
             Ok(p) => p,
@@ -264,12 +300,28 @@ async fn main() -> ExitCode {
             if let Err(e) = vault.unlock(pw) {
                 return fail(format!("coffre : {e}"));
             }
+            if second_factor {
+                // FIDO2 / Windows Hello ne sont pas proposés à l'invite : code TOTP ou de secours.
+                let code = match rpassword::prompt_password("Code A2F (application TOTP ou code de secours) : ") {
+                    Ok(c) => zeroize::Zeroizing::new(c),
+                    Err(e) => return fail(e),
+                };
+                if let Err(e) = shelldeck_core::unlock::verify_unlock_code(&mut vault, &dir, &code) {
+                    vault.lock();
+                    audit.log("cli", "coffre", "déverrouillage refusé : second facteur incorrect");
+                    return fail(format!("double authentification : {e}"));
+                }
+                audit.log("cli", "coffre", "déverrouillé avec second facteur");
+            }
         }
         _ => eprintln!("Coffre non déverrouillé : seuls les hôtes sans secret du coffre seront joignables."),
     }
     drop(password);
 
     let targets = mass::prepare_targets(&inv, &vault, &ids, &action, common.trust_unknown);
+    // Masquage par valeur des secrets du coffre dans le journal des actions et l'audit (C4).
+    let masker = Arc::new(std::sync::RwLock::new(shelldeck_core::redact::SecretMasker::from_values(vault.secret_values())));
+    audit.set_masker(masker.clone());
     vault.lock();
     let names: Arc<std::collections::HashMap<Uuid, String>> = Arc::new(targets.iter().map(|t| (t.host_id, t.host_name.clone())).collect());
     let known = match KnownHosts::load(dir.join("known_hosts.json")) {
@@ -278,7 +330,11 @@ async fn main() -> ExitCode {
     };
     let ctx = MassContext {
         known,
-        history: Arc::new(History::new(dir.join("history.jsonl"))),
+        history: {
+            let h = History::new(dir.join("history.jsonl"));
+            h.set_masker(masker);
+            Arc::new(h)
+        },
         limit: common.parallel.clamp(1, 64),
         max_auth_failures: common.max_auth_failures,
         configs_dir: Some(dir.join("configs")),
@@ -335,5 +391,29 @@ async fn main() -> ExitCode {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_bridge_marker_blocks_vault_commands() {
+        let dir = std::env::temp_dir().join(format!("shelldeck-cli-guard-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = || Cli::parse_from(["shelldeck-cli", "run", "--select", "all", "--command", "hostname"]).cmd;
+        let setup = || Cli::parse_from(["shelldeck-cli", "unlock-setup"]).cmd;
+        let hosts = || Cli::parse_from(["shelldeck-cli", "hosts"]).cmd;
+        assert!(agent_bridge_guard(&dir, &run()).is_ok());
+        std::fs::write(dir.join(shelldeck_core::agent::BRIDGE_MARKER), "actif").unwrap();
+        let msg = agent_bridge_guard(&dir, &run()).unwrap_err();
+        assert!(msg.contains("pont « Agent IA » est actif"), "{msg}");
+        assert!(agent_bridge_guard(&dir, &setup()).is_err());
+        assert!(agent_bridge_guard(&dir, &Cli::parse_from(["shelldeck-cli", "collect", "--select", "all"]).cmd).is_err());
+        assert!(agent_bridge_guard(&dir, &hosts()).is_ok(), "lecture de l'inventaire seule : permise");
+        shelldeck_core::agent::remove_marker(&dir);
+        assert!(agent_bridge_guard(&dir, &setup()).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

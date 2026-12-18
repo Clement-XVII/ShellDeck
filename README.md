@@ -1,279 +1,301 @@
 # ShellDeck
 
-**Console d'administration multi-protocoles pour parcs Windows / Linux et équipements réseau.**
-SSH, RDP, SFTP / SMB / FTPS / NFS, WinRM, Telnet, série, actions de masse, supervision et coffre
-de mots de passe chiffré, dans une seule application de bureau, pour Windows et Linux.
+Version française : [README.fr.md](README.fr.md)
 
-Backend **Rust**, interface **Tauri 2 + Svelte 5 + xterm.js**, client RDP basé sur **IronRDP**.
+**Multi-protocol administration console for Windows / Linux fleets and network devices.**
+SSH, RDP, SFTP / SMB / FTPS / NFS, WinRM, Telnet, serial, bulk actions, monitoring and an
+encrypted password vault, in a single desktop application for Windows and Linux.
+
+**Rust** backend, **Tauri 2 + Svelte 5 + xterm.js** interface, RDP client based on **IronRDP**.
 
 > [!WARNING]
-> **Logiciel en version bêta : utilisation en production déconseillée.**
+> **Beta software: not recommended for production use.**
 >
-> ShellDeck est en cours de développement actif. Des fonctions peuvent changer, être incomplètes
-> ou contenir des erreurs, et le format des données peut évoluer d'une version à l'autre.
-> L'application agit sur des machines réelles (commandes à distance, redémarrages, mises à jour,
-> déploiement de clés, transferts de fichiers) : une erreur peut avoir des conséquences
-> importantes.
+> ShellDeck is under active development. Features may change, be incomplete or contain errors,
+> and the data format may change from one version to the next.
+> The application acts on real machines (remote commands, reboots, updates, key deployment,
+> file transfers): a mistake can have serious consequences.
 >
-> - Testez-la d'abord sur un environnement de test ou de laboratoire.
-> - Gardez une sauvegarde de vos données (Paramètres > Sauvegarde et restauration).
-> - Relisez toujours un script avant de l'exécuter sur plusieurs machines ; utilisez la
->   simulation (`-WhatIf`) et le déploiement par vagues.
+> - Try it on a test or lab environment first.
+> - Keep a backup of your data (Settings > Backup and restore).
+> - Always review a script before running it on several machines; use simulation (`-WhatIf`)
+>   and wave deployment.
 >
-> Le logiciel est fourni « tel quel », **sans aucune garantie**, dans les limites prévues par la
-> licence GPL (articles 15 et 16). Vous l'utilisez sous votre seule responsabilité.
+> The software is provided "as is", **without any warranty**, to the extent permitted by the GPL
+> (sections 15 and 16). You use it at your own risk.
 
 ---
 
-## Sommaire
+## Contents
 
-- [Fonctionnalités](#fonctionnalités)
+- [Features](#features)
 - [Installation](#installation)
-- [Premiers pas](#premiers-pas)
-- [Compiler depuis les sources](#compiler-depuis-les-sources)
-- [Structure du projet](#structure-du-projet)
+- [Getting started](#getting-started)
+- [Building from source](#building-from-source)
+- [Project structure](#project-structure)
 - [Architecture](#architecture)
-- [Données et sécurité](#données-et-sécurité)
-- [Tests et qualité](#tests-et-qualité)
-- [Ligne de commande (CLI)](#ligne-de-commande-cli)
-- [Contribuer](#contribuer)
-- [Licence](#licence)
+- [Data and security](#data-and-security)
+- [Tests and quality](#tests-and-quality)
+- [Command-line interface (CLI)](#command-line-interface-cli)
+- [Contributing](#contributing)
+- [License](#license)
 
 ---
 
-## Fonctionnalités
+## Features
 
-### Connexions
+### Connections
 
-| Protocole | Détails |
+| Protocol | Details |
 |---|---|
-| **SSH** | Clé ou mot de passe, hôtes de rebond en chaîne, clés d'hôte épinglées (alerte bloquante si changement), keep-alive, redirections locales `-L` et SOCKS5 `-D`, algorithmes anciens uniquement sur option explicite. |
-| **Bureau à distance (RDP)** | Client intégré (IronRDP) dans un onglet : NLA, certificat approuvé à la première connexion puis vérifié, résolution qui suit l'onglet, Ctrl+Alt+Suppr, plein écran, **copier-coller dans les deux sens** et **fichiers glissés-déposés**. Fonctionne via un hôte de rebond. Le client du système (mstsc, FreeRDP, Remmina) reste disponible au choix. |
-| **WinRM** | Exécution PowerShell, supervision et actions sans SSH sur les postes Windows. |
-| **Telnet, TCP brut, série** | Négociation Telnet (NAWS, TTYPE, ECHO), ports COM / `/dev/ttyUSB*` détectés, fin de ligne CR / LF / CRLF, écho local. |
-| **Shell local** | PowerShell, cmd, WSL, Git Bash, bash… dans un onglet (ConPTY sous Windows). |
+| **SSH** | Key or password, chained jump hosts, pinned host keys (blocking alert on change), keep-alive, local `-L` and SOCKS5 `-D` forwarding, legacy algorithms only when explicitly enabled. |
+| **Remote desktop (RDP)** | Built-in client (IronRDP) in a tab: NLA, certificate trusted on first connection then verified, resolution follows the tab, Ctrl+Alt+Del, full screen, **two-way copy and paste** and **drag-and-drop files**. Works through a jump host. The system client (mstsc, FreeRDP, Remmina) remains available as an option. |
+| **WinRM** | PowerShell execution, monitoring and actions on Windows machines without SSH. |
+| **Telnet, raw TCP, serial** | Telnet negotiation (NAWS, TTYPE, ECHO), detected COM / `/dev/ttyUSB*` ports, CR / LF / CRLF line endings, local echo. |
+| **Local shell** | PowerShell, cmd, WSL, Git Bash, bash… in a tab (ConPTY on Windows). |
 
 ### Terminal
 
-- Onglets, panneaux divisés, onglets détachables dans une fenêtre séparée.
-- **Mosaïque** de terminaux avec **frappe synchronisée** (diffusion à plusieurs machines).
-- Recherche, thèmes, collage sécurisé (confirmation pour un texte multi-lignes), collage d'un mot
-  de passe du coffre.
-- Enregistrement optionnel des sessions (asciicast v2, sortie uniquement, jamais la frappe).
+- Tabs, split panes, tabs that can be detached into a separate window.
+- Terminal **mosaic** with **synchronized typing** (broadcast to several machines).
+- Search, themes, safe paste (confirmation for multi-line text), pasting a password from the
+  vault.
+- Optional session recording (asciicast v2, output only, never keystrokes).
 
-### Fichiers
+### Files
 
-- Explorateur double volet (poste local / machine distante), transferts récursifs avec
-  progression, glisser-déposer.
-- **SFTP** (via SSH), **SMB** (partages Windows `C$`, `D$`…, compte `DOMAINE\utilisateur`),
-  **FTPS** (TLS explicite ou implicite, certificat épinglé) et **NFS v3** (sans composant Windows).
+- Dual-pane explorer (local computer / remote machine), recursive transfers with progress,
+  drag and drop.
+- **SFTP** (over SSH), **SMB** (Windows shares `C$`, `D$`…, `DOMAIN\user` account),
+  **FTPS** (explicit or implicit TLS, pinned certificate) and **NFS v3** (no Windows component).
 
-### Administration de masse
+### Bulk administration
 
-- Sélection par hôtes, dossiers (avec sous-dossiers) ou tags.
-- **Commandes** en parallèle : PowerShell 7, Windows PowerShell 5.1, cmd, shell brut ; variables
-  demandées au lancement ; simulation `-WhatIf` ; déploiement par vagues (canari puis le reste) ;
-  arrêt après N échecs d'authentification.
-- **Playbooks** : plusieurs étapes sur la même connexion, avec pour chaque étape la suite en cas de
-  **succès** et en cas d'**échec** (étape suivante, arrêt, ou saut vers une autre étape).
-- **Modèles** de scripts personnels, partageables par fichier **signé** (signature SSH).
-- **Windows Update**, **Wake-on-LAN**, **transfert multi-cibles**, **déploiement / audit /
-  révocation de clés SSH**, **sauvegarde et comparaison de configurations** d'équipements réseau,
-  **lancement d'une application dans la session de l'utilisateur** (Windows et Linux).
-- Historique des exécutions, résultats par hôte, export.
+- Selection by hosts, folders (including subfolders) or tags.
+- Parallel **commands**: PowerShell 7, Windows PowerShell 5.1, cmd, raw shell; variables
+  prompted at launch; `-WhatIf` simulation; wave deployment (canary, then the rest); stop after
+  N authentication failures.
+- **Playbooks**: several steps over the same connection, with, for each step, what to do on
+  **success** and on **failure** (next step, stop, or jump to another step).
+- Personal script **templates**, shareable as a **signed** file (SSH signature).
+- **Windows Update**, **Wake-on-LAN**, **multi-target transfer**, **SSH key deployment / audit /
+  revocation**, **backup and comparison of network device configurations**, **launching an
+  application in the user's session** (Windows and Linux).
+- Run history, per-host results, export.
 
-### Supervision et réseau
+### Monitoring and network
 
-- **Supervision en direct** d'un poste : processus, services, ressources, actions (arrêter un
-  processus, démarrer / arrêter un service), reconnexion automatique après une coupure (VPN).
-- **Statut** : contrôles périodiques (ICMP, TCP, HTTP/HTTPS, expiration de certificat TLS, DNS,
-  bannière SSH), anti-battement, fenêtres de maintenance, disponibilité 24 h / 7 j / 30 j,
-  notifications.
-- **Réseau** : balayage ICMP / ARP / TCP en temps réel, DNS inverse, NetBIOS, adresse MAC et
-  constructeur (OUI), détection du type d'appareil, scan de ports et bannières, détection des
-  appareils inconnus et des changements d'adresse MAC.
-- **Parc** : inventaire enrichi par collecte (système, matériel) des postes Windows et
-  Linux.
+- **Live monitoring** of a machine: processes, services, resources, actions (kill a process,
+  start / stop a service), automatic reconnection after a dropout (VPN).
+- **Status**: periodic checks (ICMP, TCP, HTTP/HTTPS, TLS certificate expiry, DNS, SSH banner),
+  anti-flapping, maintenance windows, 24 h / 7 d / 30 d availability, notifications.
+- **Network**: real-time ICMP / ARP / TCP sweep, reverse DNS, NetBIOS, MAC address and vendor
+  (OUI), device type detection, port and banner scan, detection of unknown devices and MAC
+  address changes.
+- **Fleet**: inventory enriched by collection (system, hardware) from Windows and Linux
+  machines.
 
-### Inventaire et intégrations
+### Inventory and integrations
 
-- Arborescence de dossiers, tags, favoris, recherche, palette de commandes (Ctrl+K).
-- Import CSV (UTF-8 / Windows-1252), `~/.ssh/config`, `known_hosts`, et fichiers de sessions
-  d'autres clients (registre PuTTY, `MobaXterm.ini`, `confCons.xml` de mRemoteNG). Les mots de
-  passe de ces sources ne sont jamais importés.
-- **Active Directory** : import des ordinateurs (ADSI, sans RSAT) et lecture du mot de passe
-  **LAPS** (Windows LAPS et ancien LAPS).
+- Folder tree, tags, favorites, search, command palette (Ctrl+K).
+- Import from CSV (UTF-8 / Windows-1252), `~/.ssh/config`, `known_hosts`, and session files
+  from other clients (PuTTY registry, `MobaXterm.ini`, mRemoteNG `confCons.xml`). Passwords
+  from these sources are never imported.
+- **Active Directory**: import of computers (ADSI, no RSAT) and reading of the **LAPS** password
+  (Windows LAPS and legacy LAPS).
 
-### Sécurité
+### Security
 
-- **Coffre** chiffré (Argon2id + XChaCha20-Poly1305), verrouillage automatique du coffre et de
-  l'interface, mot de passe maître redemandé avant d'afficher un secret.
-- **Journal d'audit chaîné** (infalsifiable par simple modification), exportable et signable.
-- Sauvegarde / restauration entièrement chiffrées.
-- Voir [SECURITY.md](SECURITY.md) pour le détail des protections.
+- Encrypted **vault** (Argon2id + XChaCha20-Poly1305), automatic lock of the vault and the
+  interface, master password asked again before a secret is displayed.
+- **Chained audit log** (tamper-evident against simple modification), exportable and signable.
+- **Two-factor authentication**: TOTP app, recovery codes, FIDO2 key, Windows Hello.
+  Optional: required to unlock the vault; immediate lock when the key is removed.
+- **Production protection enforced by the backend**: no bulk action on a production host
+  without reinforced confirmation.
+- Vault passwords masked in all outputs.
 
-### Confort
+### AI agent (MCP)
 
-- Interface en **français et en anglais**.
-- **Aide intégrée** (F1) : une fiche par écran, avec recherche.
-- Plusieurs **onglets d'accueil** indépendants (Ctrl+T), **plein écran** (F11).
-- **Mises à jour automatiques signées** (serveur HTTPS de votre choix, aucun service tiers).
+- **AI agent** tab: connects an AI agent (Hermes, Claude Code, Codex…) to inventory hosts
+  through the `shelldeck-mcp` program, **without giving it the credentials**.
+- Production always out of reach, allowlisted scope, read-only by default, approval of each
+  command with two-factor authentication, cut-off button, full audit.
+- Client configuration: [packaging/AGENT.md](packaging/AGENT.md). Limitations:
+  [SECURITY.md](SECURITY.md#ai-agent-bridge-mcp).
+- Fully encrypted backup / restore.
+- See [SECURITY.md](SECURITY.md) for details of the protections.
+
+### Convenience
+
+- Interface in **French and English**.
+- **Built-in help** (F1): one page per screen, with search.
+- Several independent **home tabs** (Ctrl+T), **full screen** (F11).
+- **Signed automatic updates** (HTTPS server of your choice, no third-party service).
 
 ---
 
 ## Installation
 
-Les paquets sont publiés dans les [Releases](../../releases) du dépôt.
+Packages are published in the repository's [Releases](../../releases).
 
-### Windows 10 / 11 (x64 ou ARM64)
+### Windows 10 / 11 (x64 or ARM64)
 
-1. Téléchargez `ShellDeck-<version>-win-<arch>.zip` et décompressez-le.
-2. Au choix :
-   - **Installeur** : lancez `ShellDeck_<version>_<arch>-setup.exe` (installation pour
-     l'utilisateur, sans droits administrateur). Les mises à jour automatiques fonctionnent avec
-     cette version.
-   - **Portable** : lancez `ShellDeck-portable\ShellDeck.exe`. Le fichier `shelldeck.portable`
-     placé à côté garde les données dans ce dossier.
-3. Le moteur d'affichage **WebView2** est requis ; il est présent par défaut sur Windows 10
-   (à jour) et Windows 11.
+1. Download `ShellDeck-<version>-win-<arch>.zip` and extract it.
+2. Either:
+   - **Installer**: run `ShellDeck_<version>_<arch>-setup.exe` (per-user installation, no
+     administrator rights). Automatic updates work with this version.
+   - **Portable**: run `ShellDeck-portable\ShellDeck.exe`. The `shelldeck.portable` file next
+     to it keeps the data in that folder.
+3. The **WebView2** rendering engine is required; it is present by default on Windows 10
+   (up to date) and Windows 11.
 
-> Les exécutables ne sont pas signés par un certificat de signature de code : Windows SmartScreen
-> peut afficher un avertissement au premier lancement (« Informations complémentaires » >
-> « Exécuter quand même »). Vérifiez les empreintes dans `SHA256SUMS.txt`.
+> The executables are not signed with a code signing certificate: Windows SmartScreen may show
+> a warning on first launch ("More info" > "Run anyway"). Check the hashes in
+> `SHA256SUMS.txt`.
 
 ### Ubuntu 22.04 / 24.04 (x86_64)
 
 ```bash
-# Paquet .deb
+# .deb package
 sudo apt install ./ShellDeck_<version>_amd64.deb
 
-# ou AppImage portable
+# or portable AppImage
 chmod +x ShellDeck_<version>_amd64.AppImage && ./ShellDeck_<version>_amd64.AppImage
-# (22.04 : sudo apt install libfuse2 — 24.04 : sudo apt install libfuse2t64)
+# (22.04: sudo apt install libfuse2 — 24.04: sudo apt install libfuse2t64)
 ```
 
-Compléments utiles sous Linux :
+### Fedora 40+ (x86_64)
 
-- ports série : `sudo usermod -aG dialout $USER`, puis rouvrir la session ;
-- partages SMB : GVfs (`gvfs-backends`, présent sur Ubuntu Desktop) ;
-- client RDP du système (facultatif) : `freerdp3-x11` ou `remmina`.
+```bash
+# .rpm package
+sudo dnf install ./ShellDeck-<version>-1.x86_64.rpm
 
----
+# or the same portable AppImage as above (needs fuse-libs)
+```
 
-## Premiers pas
+Useful extras on Linux:
 
-1. **Créez le coffre** (écran Coffre) : un mot de passe maître protège tous les secrets. Il ne
-   peut pas être récupéré s'il est perdu.
-2. **Ajoutez des hôtes** : bouton « + » dans la barre latérale, import CSV, import depuis
-   d'autres outils ou depuis Active Directory, ou depuis un balayage réseau (écran Réseau).
-3. **Connectez-vous** : double-clic sur un hôte (terminal), ou clic droit pour le bureau à
-   distance, les fichiers, la supervision, etc.
-4. **Agissez en masse** : sélectionnez des hôtes, puis l'écran « Actions de masse ».
-
-Appuyez sur **F1** sur n'importe quel écran pour ouvrir l'aide correspondante.
+- serial ports: `sudo usermod -aG dialout $USER`, then log out and back in;
+- SMB shares: GVfs (`gvfs-backends`, included in Ubuntu Desktop);
+- system RDP client (optional): `freerdp3-x11` or `remmina`.
 
 ---
 
-## Compiler depuis les sources
+## Getting started
 
-### Prérequis
+1. **Create the vault** (Vault screen): a master password protects all secrets. It cannot be
+   recovered if lost.
+2. **Add hosts**: "+" button in the sidebar, CSV import, import from other tools or from
+   Active Directory, or from a network sweep (Network screen).
+3. **Connect**: double-click a host (terminal), or right-click for remote desktop, files,
+   monitoring, etc.
+4. **Act in bulk**: select hosts, then open the "Bulk actions" screen.
 
-| Outil | Version |
+Press **F1** on any screen to open its help.
+
+---
+
+## Building from source
+
+### Prerequisites
+
+| Tool | Version |
 |---|---|
-| [Rust](https://rustup.rs) | stable récent (édition 2021) |
-| [Node.js](https://nodejs.org) | 20 ou plus |
-| Windows | Visual Studio Build Tools (C++), WebView2 ; pour ARM64 : cible `aarch64-pc-windows-msvc` et LLVM |
+| [Rust](https://rustup.rs) | recent stable (2021 edition) |
+| [Node.js](https://nodejs.org) | 20 or later |
+| Windows | Visual Studio Build Tools (C++), WebView2; for ARM64: `aarch64-pc-windows-msvc` target and LLVM |
 | Ubuntu | `build-essential pkg-config libssl-dev libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libudev-dev` |
 
-### Développement
+### Development
 
 ```bash
 npm ci
 
-# Le client RDP est un programme séparé, embarqué à côté de l'application (« sidecar ») :
-# il doit être compilé une première fois avant de lancer l'application.
+# The RDP client is a separate program shipped next to the application ("sidecar"):
+# it must be built once before launching the application.
 cargo build --release --manifest-path rdp-helper/Cargo.toml
-# puis copiez-le sous le nom attendu par Tauri :
-#   src-tauri/binaries/shelldeck-rdp-<triplet>[.exe]
-#   (triplet : sortie de « rustc -vV », ligne « host: », ex. x86_64-pc-windows-msvc)
+# then copy it under the name Tauri expects:
+#   src-tauri/binaries/shelldeck-rdp-<triple>[.exe]
+#   (triple: output of "rustc -vV", "host:" line, e.g. x86_64-pc-windows-msvc)
 
-npm run tauri dev          # application complète, rechargement à chaud de l'interface
-npm run dev:mock           # interface seule dans un navigateur (http://localhost:1421),
-                           # avec des données fictives, sans backend Rust
+npm run tauri dev          # full application, hot reload of the interface
+npm run dev:mock           # interface only, in a browser (http://localhost:1421),
+                           # with mock data, no Rust backend
 ```
 
-### Paquets de distribution
+### Distribution packages
 
 ```powershell
-# Windows : installeur, version portable, CLI, empreintes et manifeste de mise à jour
-.\scripts\pack-release.ps1 -Arch x64      # ou -Arch arm64
+# Windows: installer, portable version, CLI, hashes and update manifest
+.\scripts\pack-release.ps1 -Arch x64      # or -Arch arm64
 ```
 
 ```bash
-# Ubuntu : .deb + AppImage + CLI
+# Linux (built on Ubuntu): .deb + .rpm (Fedora) + AppImage + CLI + MCP relay
 bash packaging/build-ubuntu.sh
 ```
 
-Les mises à jour automatiques sont signées avec une clé **minisign** (format Tauri). Générez la
-vôtre avec `npx tauri signer generate`, placez la clé privée dans
-`~/.shelldeck-signing/updater.key` (à ne jamais publier) et remplacez `plugins.updater.pubkey`
-dans `src-tauri/tauri.conf.json` par votre clé publique. Sans clé, les paquets sont produits sans
-signature de mise à jour.
+Automatic updates are signed with a **minisign** key (Tauri format). Generate your own with
+`npx tauri signer generate`, put the private key in `~/.shelldeck-signing/updater.key` (never
+publish it) and replace `plugins.updater.pubkey` in `src-tauri/tauri.conf.json` with your public
+key. Without a key, packages are built without an update signature.
 
 ---
 
-## Structure du projet
+## Project structure
 
 ```
 .
-├── Cargo.toml                 Espace de travail Rust (cœur, application, CLI)
+├── Cargo.toml                 Rust workspace (core, application, CLI)
 ├── package.json               Interface (Svelte, Vite, Tauri CLI, Playwright)
 ├── crates/
-│   ├── shelldeck-core/        Cœur métier portable : aucune dépendance à l'interface
-│   │   ├── data/oui.tsv       Base des constructeurs de cartes réseau (OUI IEEE)
+│   ├── shelldeck-core/        Portable business core: no dependency on the interface
+│   │   ├── data/oui.tsv       Network card vendor database (IEEE OUI)
 │   │   └── src/
-│   │       ├── model.rs, inventory.rs     Hôtes, dossiers, options ; persistance JSON
-│   │       ├── vault.rs, unlock.rs        Coffre chiffré ; déverrouillage DPAPI pour la CLI
-│   │       ├── known_hosts.rs             Clés d'hôte et certificats épinglés
-│   │       ├── ssh/                       Client SSH (russh) : rebond, auth, shell, exec,
-│   │       │                              redirections, détection du type de machine
-│   │       ├── winrm.rs, remote.rs        WinRM ; exécution indépendante du transport
-│   │       ├── sftp.rs, remotefs/         Fichiers : SFTP, SMB, FTPS, NFS (trait commun)
-│   │       ├── session.rs, rawterm.rs     Sessions interactives ; Telnet, TCP brut, série
-│   │       ├── localshell.rs              Shells locaux (ConPTY / PTY)
-│   │       ├── mass.rs, history.rs        Actions de masse, playbooks, historique
-│   │       ├── templates.rs               Modèles de scripts signés
-│   │       ├── wu.rs, wol.rs              Windows Update ; Wake-on-LAN
-│   │       ├── keydeploy.rs, configs.rs   Clés SSH ; sauvegarde des configurations réseau
-│   │       ├── livestats.rs               Supervision en direct, lancement en session
-│   │       ├── monitor.rs                 Contrôles périodiques (page Statut)
-│   │       ├── netscan/, drift.rs         Balayage réseau ; appareils inconnus et dérives
-│   │       ├── facts.rs                   Inventaire enrichi (page Parc)
-│   │       ├── ad.rs, laps.rs             Active Directory ; mots de passe LAPS
-│   │       ├── importers.rs, csv_import.rs  Import depuis d'autres outils et CSV
-│   │       ├── audit.rs, recording.rs     Journal d'audit chaîné ; enregistrement de sessions
-│   │       └── backup.rs                  Sauvegarde / restauration chiffrées
-│   └── shelldeck-cli/         Ligne de commande (actions planifiées, sans interface)
-├── src-tauri/                 Application Tauri : commandes IPC au-dessus du cœur
-│   ├── src/lib.rs             État de l'application et commandes principales
-│   ├── src/rdp.rs             Pilotage du client RDP (processus séparé)
-│   ├── src/live.rs            Supervision en direct
-│   ├── src/tunnels.rs         Redirections, clients externes (mstsc, FreeRDP…)
-│   ├── src/grants.rs          Jetons d'accès aux fichiers choisis par l'utilisateur
-│   ├── src/updater.rs         Mises à jour signées
-│   └── tauri.conf.json        Configuration (fenêtre, CSP, paquets, mise à jour)
-├── rdp-helper/                Client RDP (IronRDP), programme séparé ; tests de bout en bout
-│   └── testserver/            Serveur RDP de test pour ces tests
-├── src/                       Interface Svelte 5
-│   ├── App.svelte             Fenêtre principale (onglets, barre latérale, pages)
-│   ├── lib/                   Pages et composants (terminal, éditeur d'hôte, actions de
-│   │                          masse, explorateur de fichiers, RDP, supervision…)
-│   ├── lib/i18n/              Traductions anglaises (le français est la langue source)
-│   ├── lib/help/              Aide intégrée (F1), en français et en anglais
-│   └── dev/mock.ts            Backend fictif pour `npm run dev:mock` et les tests d'interface
-├── tests/ui/                  Tests d'interface (Playwright)
-├── scripts/                   Contrôles (HTML brut interdit, traductions) et empaquetage Windows
-└── packaging/                 Empaquetage Ubuntu, notices jointes aux paquets, CLI.md
+│   │       ├── model.rs, inventory.rs     Hosts, folders, options; JSON persistence
+│   │       ├── vault.rs, unlock.rs        Encrypted vault; DPAPI unlock for the CLI
+│   │       ├── known_hosts.rs             Pinned host keys and certificates
+│   │       ├── ssh/                       SSH client (russh): jump hosts, auth, shell, exec,
+│   │       │                              forwarding, machine type detection
+│   │       ├── winrm.rs, remote.rs        WinRM; transport-independent execution
+│   │       ├── sftp.rs, remotefs/         Files: SFTP, SMB, FTPS, NFS (common trait)
+│   │       ├── session.rs, rawterm.rs     Interactive sessions; Telnet, raw TCP, serial
+│   │       ├── localshell.rs              Local shells (ConPTY / PTY)
+│   │       ├── mass.rs, history.rs        Bulk actions, playbooks, history
+│   │       ├── templates.rs               Signed script templates
+│   │       ├── wu.rs, wol.rs              Windows Update; Wake-on-LAN
+│   │       ├── keydeploy.rs, configs.rs   SSH keys; network configuration backup
+│   │       ├── livestats.rs               Live monitoring, launch in user session
+│   │       ├── monitor.rs                 Periodic checks (Status page)
+│   │       ├── netscan/, drift.rs         Network sweep; unknown devices and drift
+│   │       ├── facts.rs                   Enriched inventory (Fleet page)
+│   │       ├── ad.rs, laps.rs             Active Directory; LAPS passwords
+│   │       ├── importers.rs, csv_import.rs  Import from other tools and CSV
+│   │       ├── audit.rs, recording.rs     Chained audit log; session recording
+│   │       └── backup.rs                  Encrypted backup / restore
+│   ├── shelldeck-cli/         Command line (scheduled actions, no interface)
+│   └── shelldeck-mcp/         MCP server (stdio) connecting an AI agent to ShellDeck
+├── src-tauri/                 Tauri application: IPC commands on top of the core
+│   ├── src/lib.rs             Application state and main commands
+│   ├── src/rdp.rs             Control of the RDP client (separate process)
+│   ├── src/live.rs            Live monitoring
+│   ├── src/tunnels.rs         Forwarding, external clients (mstsc, FreeRDP…)
+│   ├── src/grants.rs          Access tokens for files chosen by the user
+│   ├── src/updater.rs         Signed updates
+│   └── tauri.conf.json        Configuration (window, CSP, packages, updates)
+├── rdp-helper/                RDP client (IronRDP), separate program; end-to-end tests
+│   └── testserver/            Test RDP server for these tests
+├── src/                       Svelte 5 interface
+│   ├── App.svelte             Main window (tabs, sidebar, pages)
+│   ├── lib/                   Pages and components (terminal, host editor, bulk
+│   │                          actions, file explorer, RDP, monitoring…)
+│   ├── lib/i18n/              English translations (French is the source language)
+│   ├── lib/help/              Built-in help (F1), in French and English
+│   └── dev/mock.ts            Mock backend for `npm run dev:mock` and UI tests
+├── tests/ui/                  UI tests (Playwright)
+├── scripts/                   Checks (no raw HTML, translations) and Windows packaging
+└── packaging/                 Ubuntu packaging, notices shipped with packages, CLI.md
 ```
 
 ---
@@ -281,75 +303,72 @@ signature de mise à jour.
 ## Architecture
 
 ```
-┌────────────────────────── Interface (Svelte 5, webview) ──────────────────────────┐
-│ pages, terminal xterm.js, explorateur, RDP (canvas)                               │
+┌──────────────────────────── Interface (Svelte 5, webview) ────────────────────────┐
+│ pages, xterm.js terminal, file explorer, RDP (canvas)                             │
 └──────────────┬────────────────────────────────────────────────────────────────────┘
-               │ IPC Tauri (commandes typées, canaux d'événements)
+               │ Tauri IPC (typed commands, event channels)
 ┌──────────────▼──────────────── src-tauri ──────────────┐   ┌──── rdp-helper ─────┐
-│ état de l'application, droits d'accès aux fichiers,    │◄──►│ IronRDP, presse-   │
-│ coffre déverrouillé, sessions, supervision, mises à jour│   │ papiers, fichiers  │
+│ application state, file access rights,                 │◄──►│ IronRDP, clipboard,│
+│ unlocked vault, sessions, monitoring, updates           │   │ files              │
 └──────────────┬─────────────────────────────────────────┘   └─────────────────────┘
-               │ appels Rust directs                          (stdin / stdout JSON)
+               │ direct Rust calls                            (stdin / stdout JSON)
 ┌──────────────▼──────────── shelldeck-core ─────────────┐   ┌──── shelldeck-cli ──┐
-│ modèle, coffre, SSH, WinRM, fichiers, masse, réseau…   │◄──│ mêmes données,      │
-│ (portable, testable sans interface)                     │   │ sans interface      │
+│ model, vault, SSH, WinRM, files, bulk, network…        │◄──│ same data,          │
+│ (portable, testable without the interface)              │   │ no interface        │
 └────────────────────────────────────────────────────────┘   └─────────────────────┘
 ```
 
-Principes :
+Principles:
 
-- **Le cœur ne dépend pas de l'interface** : toute la logique est dans `shelldeck-core`, testée
-  seule et réutilisée par la CLI.
-- **L'interface n'a pas de droits étendus** : elle ne transmet jamais de chemin de fichier ni de
-  commande système arbitraire ; les boîtes de dialogue sont ouvertes côté Rust et donnent un jeton
-  limité au fichier choisi. Aucun rendu HTML brut (`{@html}`, `innerHTML`), vérifié à chaque
-  `npm run check`.
-- **Le client RDP est isolé** dans un processus séparé, avec ses propres dépendances.
-- **Les sorties distantes sont des données non fiables** : tronquées, décodées prudemment,
-  jamais interprétées comme du HTML.
+- **The core does not depend on the interface**: all the logic lives in `shelldeck-core`,
+  tested on its own and reused by the CLI.
+- **The interface has no extended privileges**: it never passes a file path or an arbitrary
+  system command; dialogs are opened on the Rust side and return a token limited to the chosen
+  file. No raw HTML rendering (`{@html}`, `innerHTML`), checked on every `npm run check`.
+- **The RDP client is isolated** in a separate process, with its own dependencies.
+- **Remote output is untrusted data**: truncated, decoded carefully, never interpreted as HTML.
 
 ---
 
-## Données et sécurité
+## Data and security
 
-| Système | Dossier de données |
+| System | Data folder |
 |---|---|
 | Windows | `%APPDATA%\local.shelldeck.app\` |
 | Linux | `~/.local/share/local.shelldeck.app/` |
-| Version portable | dossier de l'exécutable |
+| Portable version | executable's folder |
 
-On y trouve l'inventaire (`inventory.json`), le coffre chiffré (`vault.json`), les clés d'hôte
-(`known_hosts.json`), l'historique et le journal d'audit. Le dossier est réservé à l'utilisateur
-(ACL Windows sans héritage, droits 0700 / 0600 sous Linux).
+It contains the inventory (`inventory.json`), the encrypted vault (`vault.json`), host keys
+(`known_hosts.json`), history and the audit log. The folder is restricted to the user (Windows
+ACL without inheritance, 0700 / 0600 permissions on Linux).
 
-Le détail des protections, les vérifications avant publication et les risques résiduels connus
-sont décrits dans [SECURITY.md](SECURITY.md). **Pour signaler une faille, n'ouvrez pas de ticket
-public** : suivez la procédure de ce fichier.
+The protections in detail, pre-release checks and known residual risks are described in
+[SECURITY.md](SECURITY.md). **To report a vulnerability, do not open a public issue**: follow the
+procedure in that file.
 
 ---
 
-## Tests et qualité
+## Tests and quality
 
 ```bash
-cargo test --workspace                                   # tests du cœur, de l'application et de la CLI
-cargo clippy --workspace --all-targets -- -D warnings    # analyse statique
-cargo test --manifest-path rdp-helper/Cargo.toml         # client RDP (dont tests de bout en bout)
-npm run check                                            # types Svelte/TypeScript + pas de HTML brut
-npm run check:i18n                                       # aucune chaîne sans traduction anglaise
-npm run test:ui                                          # tests d'interface (Playwright, Edge)
-npm run audit:all                                        # failles connues (npm audit + cargo audit)
+cargo test --workspace                                   # core, application and CLI tests
+cargo clippy --workspace --all-targets -- -D warnings    # static analysis
+cargo test --manifest-path rdp-helper/Cargo.toml         # RDP client (including end-to-end tests)
+npm run check                                            # Svelte/TypeScript types + no raw HTML
+npm run check:i18n                                       # no string without an English translation
+npm run test:ui                                          # UI tests (Playwright, Edge)
+npm run audit:all                                        # known vulnerabilities (npm audit + cargo audit)
 ```
 
-Les tests d'interface utilisent le backend fictif (`npm run dev:mock`) : ils ne contactent aucune
-machine réelle.
+UI tests use the mock backend (`npm run dev:mock`): they do not contact any real machine.
 
 ---
 
-## Ligne de commande (CLI)
+## Command-line interface (CLI)
 
-`shelldeck-cli` exécute des actions de masse, des sauvegardes de configuration ou une collecte
-d'inventaire **sans ouvrir l'application**, par exemple depuis le Planificateur de tâches ou cron.
-Il utilise les mêmes données que l'application.
+`shelldeck-cli` runs bulk actions, configuration backups or inventory collection **without
+opening the application**, for example from Task Scheduler or cron. It uses the same data as the
+application.
 
 ```bash
 shelldeck-cli hosts --select "folder:Serveurs"
@@ -357,41 +376,40 @@ shelldeck-cli run --select "folder:Bat A,tag:compta" --script-file nettoyage.ps1
 shelldeck-cli config-backup --select "folder:Switchs"
 ```
 
-Documentation complète : [packaging/CLI.md](packaging/CLI.md).
+Full documentation: [packaging/CLI.md](packaging/CLI.md).
 
 ---
 
-## Contribuer
+## Contributing
 
-Les rapports de bogue et propositions sont les bienvenus via les *issues* et *pull requests*.
+Bug reports and suggestions are welcome via *issues* and *pull requests*.
 
-- Décrivez la version, le système et les étapes pour reproduire ; retirez toute donnée sensible
-  (adresses, noms de machines, comptes) des journaux joints.
-- Avant une *pull request* : `cargo clippy`, `cargo test`, `npm run check`, `npm run check:i18n`
-  et `npm run test:ui` doivent passer.
-- Le français est la langue source de l'interface ; toute nouvelle chaîne doit avoir sa
-  traduction anglaise dans `src/lib/i18n/`.
-- En contribuant, vous acceptez que votre contribution soit publiée sous la même licence que le
-  projet.
+- Describe the version, the system and the steps to reproduce; remove any sensitive data
+  (addresses, machine names, accounts) from attached logs.
+- Before a *pull request*: `cargo clippy`, `cargo test`, `npm run check`, `npm run check:i18n`
+  and `npm run test:ui` must pass.
+- French is the source language of the interface; every new string must have its English
+  translation in `src/lib/i18n/`.
+- By contributing, you agree that your contribution is published under the same license as the
+  project.
 
 ---
 
-## Licence
+## License
 
-Copyright © 2026 les contributeurs de ShellDeck.
+Copyright © 2026 the ShellDeck contributors.
 
-ShellDeck est un logiciel libre : vous pouvez le redistribuer et le modifier selon les termes de
-la **GNU General Public License version 3**, ou (à votre choix) toute version ultérieure, telle
-que publiée par la Free Software Foundation. Voir le fichier [LICENSE](LICENSE).
+ShellDeck is free software: you can redistribute it and/or modify it under the terms of the
+**GNU General Public License version 3**, or (at your option) any later version, as published by
+the Free Software Foundation. See the [LICENSE](LICENSE) file.
 
-En résumé (le texte de la licence fait foi) :
+In short (the license text prevails):
 
-- ✅ vous pouvez utiliser, étudier, modifier et redistribuer ShellDeck, y compris à des fins
-  commerciales ;
-- 🔁 si vous distribuez ShellDeck, une version modifiée ou un logiciel qui l'intègre, vous devez
-  le faire **sous la même licence GPL-3.0**, en **fournissant le code source** complet
-  correspondant et en conservant les mentions de copyright et de licence ;
-- ⚠️ le logiciel est fourni **sans aucune garantie**.
+- ✅ you may use, study, modify and redistribute ShellDeck, including for commercial purposes;
+- 🔁 if you distribute ShellDeck, a modified version or software that includes it, you must do
+  so **under the same GPL-3.0 license**, **providing the complete corresponding source code** and
+  keeping the copyright and license notices;
+- ⚠️ the software is provided **without any warranty**.
 
-Les bibliothèques tierces utilisées (Tauri, Svelte, xterm.js, IronRDP, russh…) restent sous leurs
-propres licences (MIT, Apache-2.0…), compatibles avec la GPL-3.0.
+The third-party libraries used (Tauri, Svelte, xterm.js, IronRDP, russh…) remain under their own
+licenses (MIT, Apache-2.0…), which are compatible with GPL-3.0.

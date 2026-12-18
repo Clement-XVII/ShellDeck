@@ -6,7 +6,7 @@
   import { app, savePref } from "./state.svelte";
   import { confirm, prompt } from "./dialogs.svelte";
   import { dangerous, strongConfirm } from "./guard";
-  import { startJob } from "./mass.svelte";
+  import { mass, startJob } from "./mass.svelte";
   import { askVars } from "./tplvars.svelte";
   import { t } from "./i18n.svelte";
 
@@ -38,7 +38,13 @@
   const newId = () => crypto.randomUUID();
   /** Complète les identifiants (anciens playbooks) et convertit les sauts par index en sauts par identifiant. */
   function withIds(list: PlaybookStep[]): PlaybookStep[] {
-    for (const s of list) s.id ||= newId();
+    for (const s of list) {
+      s.id ||= newId();
+      // Ancien réglage « seulement si l'étape précédente a réussi » : il contredisait le choix
+      // « si échec → continuer » affiché. La suite est désormais décidée par les listes ✓ / ✗ seules.
+      s.onlyIfPreviousOk = false;
+      if (!s.onFailure && !s.stopOnError) s.onFailure = "next";
+    }
     const fix = (o: StepOutcome | undefined) => (o && typeof o === "object" && typeof o.goto === "number" ? (list[o.goto] ? { goto: list[o.goto].id! } : undefined) : o);
     for (const s of list) {
       s.onSuccess = fix(s.onSuccess);
@@ -50,11 +56,11 @@
     const tp = app.massTemplates.find((x) => x.id === addTpl);
     if (!tp) return;
     const ex = toExec(tp.interp, tp.script);
-    steps.push({ id: newId(), name: t(tp.label), interpreter: ex.interpreter, script: ex.script, timeoutSecs: tp.timeoutSecs, onlyIfPreviousOk: steps.length > 0, stopOnError: true });
+    steps.push({ id: newId(), name: t(tp.label), interpreter: ex.interpreter, script: ex.script, timeoutSecs: tp.timeoutSecs, onlyIfPreviousOk: false, stopOnError: true });
     addTpl = "";
   }
   function addEmpty() {
-    steps.push({ id: newId(), name: t("Étape {n}", { n: steps.length + 1 }), interpreter: "pwsh" as Interpreter, script: "", timeoutSecs: 120, onlyIfPreviousOk: steps.length > 0, stopOnError: true });
+    steps.push({ id: newId(), name: t("Étape {n}", { n: steps.length + 1 }), interpreter: "pwsh" as Interpreter, script: "", timeoutSecs: 120, onlyIfPreviousOk: false, stopOnError: true });
   }
   function move(i: number, d: number) {
     const j = i + d;
@@ -82,9 +88,9 @@
     s.onSuccess = v === "next" ? undefined : dec(v);
   }
   function setFailure(s: PlaybookStep, v: string) {
-    // « arrêter » / « continuer » restent exprimés par stopOnError (compatible avec les anciennes versions).
+    // stopOnError reste renseigné pour les anciennes versions ; « continuer » est explicite.
     s.stopOnError = v !== "next";
-    s.onFailure = v === "stop" || v === "next" ? undefined : dec(v);
+    s.onFailure = v === "stop" ? undefined : dec(v);
   }
   const label = (k: number) => `${k + 1}. ${steps[k].name}`.slice(0, 40);
   async function save() {
@@ -107,8 +113,9 @@
     const prod = ssh.filter((h) => h.production);
     const danger = final.map((s) => dangerous(s.script)).find((d) => d);
     // Simulation comprise : un exécutable (shutdown.exe…) ignore -WhatIf et agit vraiment.
-    if (prod.length && danger && !(await strongConfirm(t("Commande dangereuse en production"), t("{danger} sur {n} hôte(s) de production.", { danger, n: prod.length }), String(ssh.length)))) return;
-    await startJob(`${t("Playbook")} : ${final.map((s) => s.name).join(" → ").slice(0, 80)}`, ssh.map((h) => h.id), { kind: "playbook", steps: final, whatIf }, trustUnknown);
+    const strong = !!(prod.length && danger);
+    if (strong && !(await strongConfirm(t("Commande dangereuse en production"), t("{danger} sur {n} hôte(s) de production.", { danger, n: prod.length }), String(ssh.length)))) return;
+    await startJob(`${t("Playbook")} : ${final.map((s) => s.name).join(" → ").slice(0, 80)}`, ssh.map((h) => h.id), { kind: "playbook", steps: final, whatIf }, trustUnknown, mass.waves, strong);
   }
 </script>
 
@@ -139,7 +146,6 @@
       </div>
       <textarea class="mono" rows="3" bind:value={st.script}></textarea>
       <div class="row small opts">
-        {#if i > 0}<label class="row" title={t("L'étape est ignorée si la dernière étape exécutée a échoué.")}><input type="checkbox" bind:checked={st.onlyIfPreviousOk} /> {t("seulement si l'étape précédente a réussi")}</label>{/if}
         <label class="row outcome ok" title={t("Si l'étape réussit (code de sortie 0) : passer à l'étape suivante, arrêter le playbook pour cet hôte (compté comme réussi), ou aller à une autre étape.")}>
           <Icon name="check" size={12} />
           <select value={encSuccess(st)} onchange={(e) => setSuccess(st, e.currentTarget.value)}>
@@ -160,13 +166,14 @@
       </div>
     </div>
   {/each}
-  <div class="row">
-    <select bind:value={addTpl} onchange={addFromTemplate}>
+  <div class="row add">
+    <select class="grow" bind:value={addTpl} onchange={addFromTemplate}>
       <option value="">{t("+ Ajouter une étape depuis un modèle…")}</option>
       {#each app.massTemplates as tp (tp.id)}<option value={tp.id}>{t(tp.label)}</option>{/each}
     </select>
     <button class="small-btn" onclick={addEmpty}><Icon name="plus" size={12} /> {t("Étape vide")}</button>
-    <span class="grow"></span>
+  </div>
+  <div class="row actions">
     <label class="row small" title={t("Seules les cmdlets PowerShell qui gèrent -WhatIf sont simulées. Les étapes « commande brute » sont ignorées ; un exécutable (shutdown.exe…) lancé par un script agit réellement.")}><input type="checkbox" bind:checked={whatIf} /> {t("Simulation (-WhatIf)")}</label>
     <button disabled={!steps.length} onclick={save}>{t("Enregistrer…")}</button>
     <button class="primary" disabled={!steps.length || !ssh.length} onclick={run}><Icon name="play" size={14} /> {t("Exécuter sur {n} hôte(s)", { n: ssh.length })}</button>
@@ -189,10 +196,21 @@
   }
   .name {
     min-width: 0;
+    flex: 1 1 200px;
   }
   .interp {
     min-width: 0;
-    max-width: 40%;
+    flex: 0 0 190px;
+  }
+  /* Barre du bas : ajout d'étapes, puis actions alignées à droite. */
+  .add > select {
+    flex: 1 1 240px;
+    max-width: 420px;
+  }
+  .actions {
+    justify-content: flex-end;
+    padding-top: 4px;
+    border-top: 1px solid var(--border);
   }
   .opts {
     flex-wrap: wrap;

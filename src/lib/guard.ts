@@ -1,8 +1,30 @@
 // Garde-fous du mode « production » (F16) : détection des commandes dangereuses avant envoi.
-// Ce n'est PAS une barrière de sécurité (facile à contourner), seulement une protection contre
-// les erreurs de manipulation.
+// Le garde-fou de l'interface reste un confort (protection contre les erreurs de manipulation) ;
+// la barrière est le backend : `mass_run` refuse côté Rust toute action sur un hôte de production
+// (ou joint par un rebond de production) sans `confirmProduction`, envoyé seulement après
+// `strongConfirm` (C3).
 import { prompt } from "./dialogs.svelte";
 import { t } from "./i18n.svelte";
+import type { Host } from "./api";
+
+/**
+ * Même règle que `shelldeck_core::model::is_production_chain` : hôte de production, ou joint par un
+ * rebond SSH de production (5 sauts au plus). Hôte ou rebond introuvable, boucle : production.
+ */
+export function isProductionChain(hostId: string, byId: (id: string) => Host | undefined): boolean {
+  const seen = new Set<string>();
+  let cur: string | null = hostId;
+  for (let i = 0; i <= 5 && cur; i++) {
+    if (seen.has(cur)) return true;
+    seen.add(cur);
+    const h = byId(cur);
+    if (!h) return true;
+    if (h.production) return true;
+    cur = h.protocol === "ssh" ? h.ssh?.jumpHostId ?? null : null;
+    if (!cur) return false;
+  }
+  return true;
+}
 
 const PATTERNS: [RegExp, string][] = [
   [/\b(shutdown|poweroff|halt)\b/i, "arrêt / redémarrage"],

@@ -8,6 +8,9 @@
   import { downCount } from "./monitor.svelte";
   import { createFolder, createHost } from "./actions.svelte";
   import { dnd } from "./dnd.svelte";
+  import { agentWatch, startAgentWatch } from "./agentwatch.svelte";
+
+  startAgentWatch();
 
   const roots = $derived(
     app.inventory.folders.filter((f) => !f.parentId).sort((a, b) => a.name.localeCompare(b.name)),
@@ -88,6 +91,12 @@
     </button>
     <button class="ghost" class:on={app.page === "knownHosts" && home} onclick={() => go("knownHosts")}>
       <Icon name="shield" /> {t("Clés d'hôte")}
+    </button>
+    <button class="ghost" class:on={app.page === "agent" && home} onclick={() => go("agent")}>
+      <Icon name="bot" /> {t("Agent IA")}
+      {#if agentWatch.pending}<span class="badge" title={t("Demandes d'approbation en attente")}>{agentWatch.pending}</span>
+      {:else if agentWatch.alerts || agentWatch.tampered}<span class="badge" title={t("Alertes de l'agent")}>!</span>
+      {:else if agentWatch.enabled}<span class="badge open" title={t("Pont agent actif")}>{t("actif")}</span>{/if}
     </button>
     <button class="ghost" class:on={app.page === "settings" && home} onclick={() => go("settings")}>
       <Icon name="settings" /> {t("Paramètres")}

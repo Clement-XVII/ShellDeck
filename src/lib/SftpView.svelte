@@ -339,7 +339,7 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 8px;
     padding: 8px;
   }
@@ -358,14 +358,25 @@
   }
   header {
     display: flex;
+    flex-wrap: wrap;
     gap: 4px;
     align-items: center;
     padding: 6px;
     border-bottom: 1px solid var(--border);
   }
+  header > * {
+    flex-shrink: 0;
+  }
+  header > select {
+    min-width: 90px;
+    max-width: 160px;
+  }
+  /* Le chemin prend la place restante sans être écrasé par les boutons. */
   .path {
     font-size: 12px;
     padding: 4px 6px;
+    flex: 1 1 160px;
+    min-width: 120px;
   }
   .list {
     flex: 1;

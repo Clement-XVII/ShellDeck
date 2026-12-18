@@ -3,7 +3,7 @@
 # de panne. Dialogue avec l'application par l'entrée et la sortie standard (voir src/main.rs).
 [package]
 name = "shelldeck-rdp"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false

@@ -17,6 +17,8 @@
   };
   import { api } from "./api";
   import BackupCard from "./BackupCard.svelte";
+  import FactorsCard from "./FactorsCard.svelte";
+  import KeySecurityCard from "./KeySecurityCard.svelte";
   import UpdateCard from "./UpdateCard.svelte";
   import { comboFromEvent, comboLabel } from "./shortcuts";
 
@@ -38,6 +40,22 @@
   }
 
   const isWin = navigator.userAgent.includes("Windows");
+
+  // Verrouillage piloté par le backend (C1, C2) : délai et fermeture des sessions y sont conservés.
+  let closeSessions = $state(false);
+  api.securityGet().then((s) => { if (s) closeSessions = s.closeSessionsOnLock; }).catch(() => {});
+  function pushIdle() {
+    const m = Math.max(0, Math.min(480, Math.round(Number(app.prefs.autoLockMinutes) || 0)));
+    app.prefs.autoLockMinutes = m;
+    api.securitySetIdle(m).catch(() => {});
+  }
+  async function setCloseSessions(on: boolean) {
+    try {
+      closeSessions = (await api.securitySetCloseSessions(on))?.closeSessionsOnLock ?? on;
+    } catch {
+      closeSessions = !on;
+    }
+  }
 
   $effect(() => {
     savePref("theme", app.prefs.theme);
@@ -136,10 +154,16 @@
   <section class="card">
     <h3>{t("Sécurité")}</h3>
     <label class="field">{t("Verrouillage automatique du coffre après inactivité (minutes, 0 = jamais)")}
-      <input type="number" min="0" max="480" bind:value={app.prefs.autoLockMinutes} />
+      <input type="number" min="0" max="480" bind:value={app.prefs.autoLockMinutes} onchange={pushIdle} />
     </label>
     <label class="row"><input type="checkbox" bind:checked={app.prefs.lockUi} /> {t("Verrouiller aussi l'interface (écran de verrouillage, mot de passe maître requis)")}</label>
+    <label class="row" title={t("Toujours fait si la clé de sécurité est retirée. Les actions de masse en cours sont annulées à chaque verrouillage.")}>
+      <input type="checkbox" checked={closeSessions} onchange={(e) => setCloseSessions((e.target as HTMLInputElement).checked)} />
+      {t("Au verrouillage, fermer les sessions SSH/Telnet et les explorateurs de fichiers ouverts")}
+    </label>
   </section>
+  <FactorsCard />
+  <KeySecurityCard />
   <section class="card">
     <h3 title={t("Journal de suivi (pas un audit infalsifiable), stocké en clair dans le dossier de données, 5 fichiers de 20 Mo.")}>{t("Journal des actions")}</h3>
     <label class="row"><input type="checkbox" bind:checked={app.prefs.historyLogOutput} /> {t("Journaliser la sortie des commandes (8 Ko maximum par hôte)")}</label>

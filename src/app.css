@@ -133,7 +133,8 @@ button.icon {
   line-height: 0;
 }
 
-label.field {
+label.field,
+div.field {
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -245,4 +246,9 @@ body.dragging,
 body.dragging * {
   cursor: grabbing !important;
   user-select: none !important;
+}
+
+/* Une icône ne rétrécit jamais dans une rangée flexible (sinon elle devient un point). */
+svg {
+  flex-shrink: 0;
 }

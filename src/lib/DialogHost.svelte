@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
+  import { SecondFactorCancelled, unlockVault } from "./unlock2fa.svelte";
   import { writeText } from "@tauri-apps/plugin-clipboard-manager";
   import { api, errMsg } from "./api";
   import { refreshVault } from "./state.svelte";
@@ -34,12 +35,12 @@
     busy = true;
     error = "";
     try {
-      await api.vaultUnlock(text);
+      await unlockVault(text);
       text = "";
       await refreshVault();
       answer(d!.id, true);
     } catch (e) {
-      error = errMsg(e);
+      if (!(e instanceof SecondFactorCancelled)) error = errMsg(e);
     } finally {
       busy = false;
     }

@@ -416,7 +416,8 @@ pub async fn live_action(state: State<'_, AppState>, id: Uuid, action: LiveActio
     if code == Some(0) {
         Ok(text)
     } else {
-        Err(CoreError::Other(if text.is_empty() { format!("échec (code {code:?})") } else { text }))
+        // Le message reprend la sortie de la commande : secrets du coffre masqués (C4).
+        Err(CoreError::Other(if text.is_empty() { format!("échec (code {code:?})") } else { crate::security::mask(&state.masker, &text) }))
     }
 }
 
@@ -435,6 +436,7 @@ pub async fn live_exec(state: State<'_, AppState>, id: Uuid, interpreter: Interp
     let (runner, windows, name) = live_runner(&state, id)?;
     state.audit.log("supervision", &name, &label);
     let (exit_code, output) = runner.run(windows, interpreter, &script, Duration::from_secs(timeout_secs.clamp(10, 1800))).await?;
+    let output = state.masker.read().unwrap_or_else(|p| p.into_inner()).mask_exact(&output);
     Ok(LiveExecResult { exit_code, output })
 }
 

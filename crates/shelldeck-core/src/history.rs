@@ -8,13 +8,14 @@
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::Result;
+use crate::redact::SecretMasker;
 
 /// Sortie conservée en mémoire pendant l'exécution (affichage).
 const MAX_OUTPUT: usize = 32 * 1024;
@@ -72,6 +73,18 @@ static REDACTIONS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (r(r#"(?i)((?:Proxy-)?Authorization\s*:\s*)[^\r\n]+"#), "${1}***"),
         // net user nom motdepasse
         (r(r#"(?i)(\bnet\s+user\s+\S+\s+)(\S+)"#), "${1}***"),
+        // Équipements réseau : « password 7 0822455D0A16 », « secret 5 $1$… », « key 7 … »
+        (r(r#"(?i)\b((?:password|secret|key)\s+[0-9]{1,2}\s+)(\S+)"#), "${1}***"),
+        // enable password / secret sans type (texte clair)
+        (r(r#"(?i)\b(enable\s+(?:password|secret)\s+(?:level\s+\d+\s+)?)([^\s\d]\S*|\d\S+)"#), "${1}***"),
+        // username x … password|secret valeur (sans type)
+        (r(r#"(?i)\b(username\s+\S+[^\r\n]*?\s(?:password|secret)\s+)([^\s\d]\S*|\d\S+)"#), "${1}***"),
+        // Communauté SNMP, clés TACACS+ / RADIUS / IKE, clés pré-partagées, key-string
+        (r(r#"(?i)\b(snmp-server\s+community\s+)(\S+)"#), "${1}***"),
+        (r(r#"(?i)\b((?:tacacs|radius)-server\b[^\r\n]*?\bkey\s+(?:\d{1,2}\s+)?)(\S+)"#), "${1}***"),
+        (r(r#"(?i)\b(isakmp\s+key\s+(?:\d{1,2}\s+)?)(\S+)"#), "${1}***"),
+        (r(r#"(?i)\b(pre-shared-key\s+(?:(?:ascii-text|hex|local|remote|address\s+\S+\s+key)\s+)?(?:\d{1,2}\s+)?)(\S+)"#), "${1}***"),
+        (r(r#"(?i)\b(key-string\s+(?:\d{1,2}\s+)?)(\S+)"#), "${1}***"),
     ]
 });
 
@@ -90,6 +103,8 @@ pub struct History {
     lock: Mutex<()>,
     log_output: AtomicBool,
     redact: AtomicBool,
+    /// Masquage par valeur exacte des secrets du coffre (C4), appliqué même si `redact` est désactivé.
+    masker: OnceLock<Arc<RwLock<SecretMasker>>>,
 }
 
 impl History {
@@ -99,7 +114,13 @@ impl History {
             lock: Mutex::new(()),
             log_output: AtomicBool::new(true),
             redact: AtomicBool::new(true),
+            masker: OnceLock::new(),
         }
+    }
+
+    /// Branche le dictionnaire des secrets du coffre (partagé, reconstruit par l'application).
+    pub fn set_masker(&self, masker: Arc<RwLock<SecretMasker>>) {
+        let _ = self.masker.set(masker);
     }
 
     /// Réglages : journaliser la sortie (tronquée à 8 Ko) et masquer les secrets.
@@ -125,6 +146,12 @@ impl History {
             truncate_to(&mut e.output, HISTORY_OUTPUT);
         } else {
             e.output = String::new();
+        }
+        if let Some(m) = self.masker.get() {
+            let m = m.read().unwrap_or_else(|p| p.into_inner());
+            e.command = m.mask_exact(&e.command);
+            e.output = m.mask_exact(&e.output);
+            e.error = e.error.as_deref().map(|x| m.mask_exact(x));
         }
         if self.redact.load(Ordering::SeqCst) {
             e.command = redact(&e.command);
@@ -223,5 +250,26 @@ mod tests {
             std::fs::write(&h.path, b"{}\n").unwrap();
         }
         assert!(h.generation(5).exists() && !h.generation(6).exists());
+    }
+
+    #[test]
+    fn vault_values_masked_even_without_regex_redaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = History::new(dir.path().join("history.jsonl"));
+        let m = Arc::new(RwLock::new(SecretMasker::from_values(vec![zeroize::Zeroizing::new("Pl41n-V4lue".into())])));
+        h.set_masker(m.clone());
+        h.set_options(true, false);
+        let mut e = entry("sortie : Pl41n-V4lue");
+        e.command = "echo Pl41n-V4lue".into();
+        e.error = Some("échec Pl41n-V4lue".into());
+        h.append(e).unwrap();
+        let got = &h.list(None, 1).unwrap()[0];
+        for f in [&got.command, &got.output, got.error.as_ref().unwrap()] {
+            assert!(!f.contains("Pl41n-V4lue") && f.contains("***"), "{f}");
+        }
+        // Coffre verrouillé : dictionnaire vidé.
+        *m.write().unwrap() = SecretMasker::empty();
+        h.append(entry("Pl41n-V4lue")).unwrap();
+        assert!(h.list(None, 1).unwrap()[0].output.contains("Pl41n-V4lue"));
     }
 }

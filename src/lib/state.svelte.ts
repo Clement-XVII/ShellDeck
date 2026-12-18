@@ -38,7 +38,7 @@ export interface MassTemplate { id: string; label: string; interp: UiInterp; scr
 /** Bouton personnel de la page Actions de masse : charge un modèle (et peut le lancer). */
 export interface MassButton { id: string; label: string; templateId: string; run: boolean }
 
-export type Page = "hosts" | "mosaic" | "mass" | "network" | "tunnels" | "status" | "fleet" | "audit" | "vault" | "knownHosts" | "settings";
+export type Page = "hosts" | "mosaic" | "mass" | "network" | "tunnels" | "status" | "fleet" | "audit" | "vault" | "knownHosts" | "settings" | "agent";
 
 function loadPref<T>(key: string, fallback: T): T {
   try {
@@ -307,8 +307,10 @@ export function newHomeTab(page: Page = "hosts") {
 /** Libellés des pages (clés françaises, traduites à l'affichage). */
 export const PAGE_LABELS: Record<Page, string> = {
   hosts: "Hôtes", mosaic: "Mosaïque", mass: "Actions de masse", network: "Réseau", tunnels: "Tunnels", status: "Statut",
-  fleet: "Parc", audit: "Audit", vault: "Coffre", knownHosts: "Clés d'hôte", settings: "Paramètres",
+  fleet: "Parc", audit: "Audit", vault: "Coffre", knownHosts: "Clés d'hôte", settings: "Paramètres", agent: "Agent IA",
 };
+/** Filtre pré-rempli à la prochaine ouverture de la page Audit (lien depuis la page Agent). */
+export const auditPrefill = $state({ text: "" });
 
 export function closeTab(id: string) {
   const i = app.tabs.findIndex((t) => t.id === id);

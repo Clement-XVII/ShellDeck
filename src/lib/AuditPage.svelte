@@ -5,14 +5,16 @@
   import "@xterm/xterm/css/xterm.css";
   import Icon from "./Icon.svelte";
   import { api, errMsg, type AuditEntry, type AuditVerification, type RecordingInfo } from "./api";
-  import { app } from "./state.svelte";
+  import { app, auditPrefill } from "./state.svelte";
   import { alertBox, confirm } from "./dialogs.svelte";
   import { t } from "./i18n.svelte";
 
   let tab = $state<"audit" | "rec">("audit");
   let entries = $state<AuditEntry[]>([]);
   let check = $state<AuditVerification | null>(null);
-  let filter = $state("");
+  // Filtre éventuellement pré-rempli (lien « voir dans l'audit » de la page Agent), consommé une fois.
+  let filter = $state(auditPrefill.text);
+  auditPrefill.text = "";
   let signKey = $state("");
   let recs = $state<RecordingInfo[]>([]);
   let error = $state("");

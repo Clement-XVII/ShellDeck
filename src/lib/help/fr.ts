@@ -1,6 +1,6 @@
-import type { HelpBook } from "./types";
+import type { HelpBase } from "./types";
 
-export const fr: HelpBook = {
+export const fr: HelpBase = {
   hosts: {
     title: "Hôtes",
     intro: "Votre inventaire de machines et d'équipements, rangé en dossiers. C'est le point de départ pour se connecter, importer des machines ou préparer une action groupée.",

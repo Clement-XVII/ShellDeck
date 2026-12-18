@@ -46,6 +46,44 @@ pub fn remove(data_dir: &Path) -> Result<bool> {
     Ok(false)
 }
 
+/// Vrai si l'application exige un second facteur au déverrouillage du coffre (réglage
+/// `require2faUnlock` de `security.json`, géré par l'application). Fichier illisible : vrai
+/// (échec fermé). Dans ce cas la CLI refuse le mot de passe mémorisé et demande un code TOTP ou
+/// de secours à l'invite.
+pub fn second_factor_required(data_dir: &Path) -> bool {
+    match std::fs::read(data_dir.join("security.json")) {
+        Ok(b) => serde_json::from_slice::<serde_json::Value>(&b)
+            .map(|v| v.get("require2faUnlock").and_then(|x| x.as_bool()).unwrap_or(false))
+            .unwrap_or(true),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Vérifie un code TOTP ou de secours pour le déverrouillage du coffre (CLI). Coffre ouvert requis
+/// (le magasin des facteurs est scellé par une sous-clé du coffre). Les échecs suivent le verrou
+/// du magasin (5 codes faux ⇒ 5 minutes).
+pub fn verify_unlock_code(vault: &mut crate::vault::Vault, data_dir: &Path, code: &str) -> Result<()> {
+    use crate::factors::KEY_PURPOSE;
+    let key = vault.derive_subkey(KEY_PURPOSE)?;
+    crate::anchor::with_vault(vault, |anchors| verify_code(data_dir, &key, anchors, code))
+}
+
+fn verify_code(data_dir: &Path, key: &[u8; 32], anchors: std::sync::Arc<dyn crate::anchor::Anchors>, code: &str) -> Result<()> {
+    use crate::factors::{Challenge, FactorResponse, FactorStore, CHALLENGE_TTL_SECS};
+    let mut store = FactorStore::open(data_dir, key, anchors)?;
+    let code = code.trim();
+    // TOTP : 6 à 8 chiffres ; code de secours : 10 caractères (XXXXX-XXXXX).
+    let digits: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+    let resp = if digits.len() <= 8 && digits.chars().all(|c| c.is_ascii_digit()) {
+        FactorResponse::Totp { code: code.to_string() }
+    } else {
+        FactorResponse::Backup { code: code.to_string() }
+    };
+    let ch = Challenge::new("vault-unlock-cli", b"cli", CHALLENGE_TTL_SECS);
+    store.verify(&resp, &ch)?;
+    Ok(())
+}
+
 #[cfg(windows)]
 fn call(input: &[u8], encrypt: bool) -> Result<Vec<u8>> {
     use windows_sys::Win32::Foundation::LocalFree;
@@ -106,5 +144,22 @@ mod tests {
         assert_eq!(super::load(dir.path()).unwrap().unwrap().as_str(), "maître ü 123");
         assert!(super::remove(dir.path()).unwrap());
         assert!(super::load(dir.path()).unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod gate_tests {
+    #[test]
+    fn second_factor_flag_fails_closed() {
+        let dir = std::env::temp_dir().join(format!("shelldeck-unlock-gate-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!super::second_factor_required(&dir), "absent = non exigé");
+        std::fs::write(dir.join("security.json"), br#"{"idleMinutes":5}"#).unwrap();
+        assert!(!super::second_factor_required(&dir));
+        std::fs::write(dir.join("security.json"), br#"{"require2faUnlock":true}"#).unwrap();
+        assert!(super::second_factor_required(&dir));
+        std::fs::write(dir.join("security.json"), b"{corrompu").unwrap();
+        assert!(super::second_factor_required(&dir), "illisible = exigé");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

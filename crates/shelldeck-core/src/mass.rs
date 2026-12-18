@@ -124,6 +124,8 @@ pub struct PlaybookWalker<'a> {
     simulate: bool,
     pos: Option<usize>,
     prev_ok: bool,
+    /// Le dernier échec avait une suite choisie explicitement (« continuer » ou saut).
+    failure_handled: bool,
     /// Échec non rattrapé par un saut (arrêt ou « continuer ») : l'hôte est en échec.
     pub failed: bool,
     /// Le playbook s'est arrêté sur un échec.
@@ -133,15 +135,26 @@ pub struct PlaybookWalker<'a> {
 
 impl<'a> PlaybookWalker<'a> {
     pub fn new(steps: &'a [PlaybookStep], simulate: bool) -> Self {
-        Self { steps, simulate, pos: (!steps.is_empty()).then_some(0), prev_ok: true, failed: false, stopped_on_failure: false, path: Vec::new() }
+        Self {
+            steps,
+            simulate,
+            pos: (!steps.is_empty()).then_some(0),
+            prev_ok: true,
+            failure_handled: false,
+            failed: false,
+            stopped_on_failure: false,
+            path: Vec::new(),
+        }
     }
     /// Étape à exécuter, `None` quand le playbook est terminé pour cet hôte.
     pub fn current(&self) -> Option<usize> {
         self.pos
     }
     /// L'étape courante doit être ignorée (« seulement si l'étape précédente a réussi »).
+    /// Un échec dont la suite a été choisie explicitement (« continuer » ou saut) ne bloque pas :
+    /// l'étape atteinte s'exécute, comme l'indique l'interface.
     pub fn blocked_by_previous(&self) -> bool {
-        self.pos.is_some_and(|i| self.steps[i].only_if_previous_ok && !self.prev_ok)
+        self.pos.is_some_and(|i| self.steps[i].only_if_previous_ok && !self.prev_ok && !self.failure_handled)
     }
     /// Enregistre le résultat de l'étape courante et passe à la suivante.
     /// `Err` : saut invalide ou boucle (le playbook s'arrête en échec).
@@ -153,10 +166,12 @@ impl<'a> PlaybookWalker<'a> {
             StepStatus::Skipped => StepOutcome::Next,
             StepStatus::Ok => {
                 self.prev_ok = true;
+                self.failure_handled = false;
                 st.on_success.clone().unwrap_or(StepOutcome::Next)
             }
             StepStatus::Failed => {
                 self.prev_ok = false;
+                self.failure_handled = st.on_failure.is_some();
                 st.failure_outcome()
             }
         };
@@ -1384,6 +1399,26 @@ mod playbook_tests {
     fn failure_next_continues_but_flags_host() {
         let s = steps(serde_json::json!([step("a", serde_json::json!({"onFailure": "next"})), step("b", serde_json::json!({}))]));
         assert_eq!(walk(&s, false, |i| i != 0), ("1 ✗ → 2 ✓".into(), true, false, None));
+        // « Si échec → continuer » explicite : l'étape suivante s'exécute malgré l'ancien
+        // « seulement si l'étape précédente a réussi » (sinon tout le reste était ignoré).
+        let s2 = steps(serde_json::json!([
+            step("a", serde_json::json!({"onFailure": "next"})),
+            step("b", serde_json::json!({"onlyIfPreviousOk": true})),
+            step("c", serde_json::json!({"onlyIfPreviousOk": true}))
+        ]));
+        let mut w = PlaybookWalker::new(&s2, false);
+        w.advance(StepStatus::Failed).unwrap();
+        assert!(!w.blocked_by_previous(), "l'étape b doit s'exécuter");
+        w.advance(StepStatus::Ok).unwrap();
+        assert!(!w.blocked_by_previous());
+        // Ancien format (stopOnError: false, sans onFailure) : comportement d'origine conservé.
+        let s3 = steps(serde_json::json!([
+            step("a", serde_json::json!({"stopOnError": false})),
+            step("b", serde_json::json!({"onlyIfPreviousOk": true}))
+        ]));
+        let mut w = PlaybookWalker::new(&s3, false);
+        w.advance(StepStatus::Failed).unwrap();
+        assert!(w.blocked_by_previous());
         // on_failure prime sur l'ancien stop_on_error.
         let s = steps(serde_json::json!([step("a", serde_json::json!({"stopOnError": false, "onFailure": "stop"})), step("b", serde_json::json!({}))]));
         assert_eq!(walk(&s, false, |_| false), ("1 ✗".into(), true, true, None));

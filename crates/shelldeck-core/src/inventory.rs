@@ -19,9 +19,14 @@ pub struct InventoryData {
     pub hosts: Vec<Host>,
 }
 
+/// Crochet appelé avec le contenu exact du fichier juste **avant** chaque écriture légitime
+/// (intégrité de l'inventaire, C5 : voir `agent::integrity`).
+pub type SaveHook = std::sync::Arc<dyn Fn(&[u8]) + Send + Sync>;
+
 pub struct Inventory {
     path: PathBuf,
     pub data: InventoryData,
+    save_hook: Option<SaveHook>,
 }
 
 impl Inventory {
@@ -33,11 +38,32 @@ impl Inventory {
         } else {
             InventoryData::default()
         };
-        Ok(Self { path, data })
+        Ok(Self { path, data, save_hook: None })
+    }
+
+    /// Inventaire en mémoire seulement (jamais enregistré) : instantané pour des vérifications.
+    pub fn detached(data: InventoryData) -> Self {
+        Self { path: PathBuf::new(), data, save_hook: None }
+    }
+
+    /// Branche le crochet d'écriture (empreinte d'intégrité, C5).
+    pub fn set_save_hook(&mut self, hook: SaveHook) {
+        self.save_hook = Some(hook);
+    }
+
+    /// Chemin du fichier.
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     pub fn save(&self) -> Result<()> {
+        if self.path.as_os_str().is_empty() {
+            return Err(CoreError::Invalid("inventaire détaché : enregistrement impossible".into()));
+        }
         let bytes = serde_json::to_vec_pretty(&self.data)?;
+        if let Some(h) = &self.save_hook {
+            h(&bytes);
+        }
         atomic_write(&self.path, &bytes)?;
         Ok(())
     }

@@ -55,10 +55,16 @@ pub fn mass_run(
     max_auth_failures: Option<usize>,
     waves: Option<mass::WavePlan>,
     on_event: Channel<MassEvent>,
+    confirm_production: Option<bool>,
 ) -> CmdResult<Uuid> {
     if host_ids.is_empty() {
         return Err(CoreError::Invalid("aucun hôte sélectionné".into()));
     }
+    // Production (C3) : barrière côté Rust, indépendante des garde-fous de l'interface.
+    let production = {
+        let inv = state.inventory.lock().unwrap();
+        check_production(&inv, &host_ids, &action, confirm_production == Some(true))?
+    };
     match &mut action {
         // L'interface transmet le jeton du fichier / dossier choisi, jamais un chemin (S11).
         MassAction::Upload { local_path, remote_dir } => {
@@ -118,10 +124,13 @@ pub fn mass_run(
         waves: waves.clone(),
         wave_gate: None,
     };
+    // Masquage par valeur (C4) de ce qui part vers l'interface.
+    let masker = state.masker.clone();
     let sink: mass::MassSink = Arc::new(move |e| {
-        let _ = on_event.send(e);
+        let _ = on_event.send(crate::security::mask_event(&masker, e));
     });
-    state.audit.log("action de masse", &format!("{} hôte(s)", targets.len()), &action_label(&action));
+    let confirmed = if production > 0 { format!(" [production confirmée : {production} hôte(s)]") } else { String::new() };
+    state.audit.log("action de masse", &format!("{} hôte(s)", targets.len()), &format!("{}{confirmed}", action_label(&action)));
     let job = Uuid::new_v4();
     let mut ctx = ctx;
     if waves.is_some() {
@@ -134,6 +143,42 @@ pub fn mass_run(
         mass::run(job, targets, action, ctx, sink).await;
         gates.lock().unwrap().remove(&job);
     }))
+}
+
+/// Vrai si l'action agit sur l'hôte (exécution, transfert, mises à jour, clés). Les actions en
+/// lecture seule (sauvegarde de configuration, collecte, audit des clés) et le réveil seul n'en
+/// font pas partie ; un réveil suivi d'une action est jugé sur cette action.
+fn acts_on_host(a: &MassAction) -> bool {
+    match a {
+        MassAction::Command { .. } | MassAction::Playbook { .. } | MassAction::Cli { .. } | MassAction::Upload { .. } | MassAction::WindowsUpdate { .. } => true,
+        MassAction::Keys { op, .. } => *op != mass::KeyOp::Audit,
+        MassAction::Wake { then, .. } => then.as_deref().is_some_and(acts_on_host),
+        MassAction::ConfigBackup | MassAction::Collect => false,
+    }
+}
+
+/// Refuse une action sur des hôtes de production (directement ou via un rebond de production)
+/// sans confirmation explicite. Renvoie le nombre d'hôtes de production concernés.
+fn check_production(inv: &shelldeck_core::inventory::Inventory, host_ids: &[Uuid], action: &MassAction, confirmed: bool) -> CmdResult<usize> {
+    if !acts_on_host(action) {
+        return Ok(0);
+    }
+    let prod: Vec<String> = host_ids
+        .iter()
+        .filter(|id| shelldeck_core::model::is_production_chain(inv, **id))
+        .map(|id| inv.host(*id).map(|h| h.name.clone()).unwrap_or_else(|_| id.to_string()))
+        .collect();
+    if !prod.is_empty() && !confirmed {
+        let mut names = prod.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+        if prod.len() > 5 {
+            names.push('…');
+        }
+        return Err(CoreError::Invalid(format!(
+            "production : action refusée sur {} hôte(s) de production ou joint(s) par un rebond de production ({names}) sans confirmation renforcée",
+            prod.len()
+        )));
+    }
+    Ok(prod.len())
 }
 
 #[tauri::command]
@@ -434,6 +479,7 @@ pub fn panel_tail(state: State<'_, AppState>, host_id: Uuid, path: String, on_ev
         ssh::build_chain(&inv, &vault, host_id, None, None)?
     };
     let known = state.known.clone();
+    let masker = state.masker.clone();
     Ok(spawn_job(&state, async move {
         let conn = match ssh::connect(chain, known).await {
             Ok(c) => c,
@@ -454,7 +500,9 @@ pub fn panel_tail(state: State<'_, AppState>, host_id: Uuid, path: String, on_ev
             pending.push_str(&String::from_utf8_lossy(b));
             while let Some(i) = pending.find('\n') {
                 let line: String = pending.drain(..=i).collect();
-                let _ = ch.send(PanelEvent::Line { text: line.trim_end_matches(['\r', '\n']).chars().take(2000).collect() });
+                let text: String = line.trim_end_matches(['\r', '\n']).chars().take(2000).collect();
+                let text = masker.read().unwrap_or_else(|p| p.into_inner()).mask_exact(&text);
+                let _ = ch.send(PanelEvent::Line { text });
             }
             if pending.len() > 64 * 1024 {
                 pending.clear();
@@ -477,6 +525,37 @@ mod tests {
         for bad in ["/var/log/x; rm -rf /", "$(id)", "a`b`", "x | nc", "-n 1 /etc/shadow", "a' b", "x\ny"] {
             assert!(safe_remote_path(bad).is_err(), "« {bad} » aurait dû être refusé");
         }
+    }
+
+    fn host(name: &str, production: bool, jump: Option<Uuid>) -> shelldeck_core::model::Host {
+        let mut h: shelldeck_core::model::Host =
+            serde_json::from_value(serde_json::json!({ "id": Uuid::new_v4(), "name": name, "address": "10.0.0.1" })).unwrap();
+        h.production = production;
+        h.ssh.jump_host_id = jump;
+        h
+    }
+
+    #[test]
+    fn mass_run_refuses_production_without_confirmation() {
+        let dir = std::env::temp_dir().join(format!("shelldeck-prod-{}", Uuid::new_v4()));
+        let mut inv = shelldeck_core::inventory::Inventory::load(dir.join("inventory.json")).unwrap();
+        let prod = host("prod-db", true, None);
+        let behind = host("app", false, Some(prod.id));
+        let lab = host("lab", false, None);
+        let (p, b, l) = (prod.id, behind.id, lab.id);
+        inv.data.hosts = vec![prod, behind, lab];
+        let cmd: MassAction = serde_json::from_value(serde_json::json!({ "kind": "command", "interpreter": "raw", "script": "id", "timeoutSecs": 30 })).unwrap();
+        // Refus sans confirmation : hôte prod direct et hôte joint via un rebond prod.
+        let e = check_production(&inv, &[l, p], &cmd, false).unwrap_err().to_string();
+        assert!(e.contains("production") && e.contains("prod-db"), "{e}");
+        assert!(check_production(&inv, &[b], &cmd, false).is_err());
+        // Accepté avec confirmation, ou sans hôte prod.
+        assert_eq!(check_production(&inv, &[l, p, b], &cmd, true).unwrap(), 2);
+        assert_eq!(check_production(&inv, &[l], &cmd, false).unwrap(), 0);
+        // Lecture seule : pas de confirmation exigée ; réveil suivi d'une commande : exigée.
+        assert_eq!(check_production(&inv, &[p], &MassAction::Collect, false).unwrap(), 0);
+        let wake: MassAction = serde_json::from_value(serde_json::json!({ "kind": "wake", "waitSecs": 60, "then": { "kind": "command", "interpreter": "raw", "script": "id", "timeoutSecs": 30 } })).unwrap();
+        assert!(check_production(&inv, &[p], &wake, false).is_err());
     }
 }
 

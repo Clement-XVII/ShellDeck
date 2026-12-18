@@ -153,6 +153,8 @@
     <rect x="5" y="3" width="14" height="18" rx="1.5" /><path d="M8 7h8M8 11h8" /><circle cx="12" cy="16" r="1" fill="currentColor" />
   {:else if name === "virtual"}
     <rect x="3" y="4" width="18" height="12" rx="1.5" stroke-dasharray="3 2" /><path d="M8 20h8M12 16v4" />
+  {:else if name === "bot"}
+    <rect x="4" y="8" width="16" height="12" rx="2.5" /><path d="M12 8V4.5M9 13v1.5M15 13v1.5M2 13v3M22 13v3" /><circle cx="12" cy="3.5" r="1" />
   {:else}
     <circle cx="12" cy="12" r="8" />
   {/if}

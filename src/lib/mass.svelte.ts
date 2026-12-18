@@ -2,6 +2,7 @@
 import { api, Channel, type MassAction, type WavePlan, type MassEvent } from "./api";
 import { app, hostById } from "./state.svelte";
 import { t } from "./i18n.svelte";
+import { isProductionChain, strongConfirm } from "./guard";
 
 export type RowState = "queued" | "running" | "ok" | "failed" | "cancelled";
 export interface Row {
@@ -111,7 +112,39 @@ function apply(j: Job, ev: MassEvent) {
   }
 }
 
-export async function startJob(label: string, hostIds: string[], action: MassAction, trustUnknown: boolean, waves: WavePlan | null = mass.waves) {
+/** Actions qui agissent sur l'hôte (même liste que `acts_on_host` côté Rust). */
+function actsOnHost(a: MassAction): boolean {
+  switch (a.kind) {
+    case "command": case "playbook": case "cli": case "upload": case "windowsUpdate": return true;
+    case "keys": return a.op !== "audit";
+    case "wake": return !!a.then && actsOnHost(a.then);
+    default: return false;
+  }
+}
+
+/**
+ * Confirmation renforcée avant une action sur des hôtes de production (C3). Renvoie la valeur de
+ * `confirmProduction` à transmettre, ou null si l'utilisateur annule. `already` : l'appelant a
+ * déjà obtenu une confirmation renforcée pour ces hôtes.
+ */
+export async function confirmProduction(hostIds: string[], action: MassAction, already = false): Promise<boolean | null> {
+  if (!actsOnHost(action)) return false;
+  const prod = hostIds.filter((id) => isProductionChain(id, hostById));
+  if (!prod.length) return false;
+  if (already) return true;
+  const names = prod.slice(0, 5).map((id) => hostById(id)?.name ?? id).join(", ") + (prod.length > 5 ? "…" : "");
+  const ok = await strongConfirm(
+    t("Action sur des hôtes de production"),
+    t("{n} hôte(s) de production (ou joint(s) par un rebond de production) sont concernés : {names}.", { n: prod.length, names }),
+    prod.length === 1 ? hostById(prod[0])?.name ?? String(prod.length) : String(prod.length),
+  );
+  return ok ? true : null;
+}
+
+/** `prodConfirmed` : confirmation renforcée déjà obtenue par l'appelant pour ces hôtes. */
+export async function startJob(label: string, hostIds: string[], action: MassAction, trustUnknown: boolean, waves: WavePlan | null = mass.waves, prodConfirmed = false) {
+  const confirmProd = await confirmProduction(hostIds, action, prodConfirmed);
+  if (confirmProd === null) return;
   const job: Job = {
     id: "",
     kind: action.kind,
@@ -133,7 +166,7 @@ export async function startJob(label: string, hostIds: string[], action: MassAct
   const ch = new Channel<MassEvent>();
   ch.onmessage = (ev) => apply(j, ev);
   try {
-    j.id = await api.massRun(hostIds, action, app.prefs.parallel, trustUnknown, app.prefs.maxAuthFailures, waves, ch);
+    j.id = await api.massRun(hostIds, action, app.prefs.parallel, trustUnknown, app.prefs.maxAuthFailures, waves, ch, confirmProd);
     mass.viewing = j.id;
   } catch (e: any) {
     j.running = false;
@@ -142,7 +175,9 @@ export async function startJob(label: string, hostIds: string[], action: MassAct
 }
 
 /** Exécute une action sur un seul hôte et renvoie sa sortie (sans l'afficher dans les résultats). */
-export function runCapture(hostId: string, action: MassAction, trustUnknown = false): Promise<{ ok: boolean; output: string; error: string | null }> {
+export async function runCapture(hostId: string, action: MassAction, trustUnknown = false): Promise<{ ok: boolean; output: string; error: string | null }> {
+  const confirmProd = await confirmProduction([hostId], action);
+  if (confirmProd === null) return { ok: false, output: "", error: t("Annulé : confirmation de production refusée") };
   return new Promise((resolve, reject) => {
     let output = "";
     let res: { ok: boolean; error: string | null } = { ok: false, error: t("aucun résultat") };
@@ -152,7 +187,7 @@ export function runCapture(hostId: string, action: MassAction, trustUnknown = fa
       else if (ev.type === "finished") res = { ok: ev.ok, error: ev.error };
       else if (ev.type === "done") resolve({ ...res, output });
     };
-    api.massRun([hostId], action, 1, trustUnknown, app.prefs.maxAuthFailures, null, ch).catch(reject);
+    api.massRun([hostId], action, 1, trustUnknown, app.prefs.maxAuthFailures, null, ch, confirmProd).catch(reject);
   });
 }
 

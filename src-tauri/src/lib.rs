@@ -8,6 +8,11 @@ mod live;
 mod monitoring;
 mod updater;
 mod rdp;
+pub mod security;
+mod factors;
+mod keywatch;
+mod unlock2fa;
+mod agent;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -71,6 +76,14 @@ pub struct AppState {
     pub(crate) live: Arc<live::LiveSessions>,
     /// Bureaux à distance intégrés ouverts.
     pub(crate) rdp: Arc<rdp::RdpSessions>,
+    /// Dictionnaire de masquage des secrets du coffre (C4), vide quand le coffre est verrouillé.
+    pub(crate) masker: Arc<std::sync::RwLock<shelldeck_core::redact::SecretMasker>>,
+    /// Crochets appelés par `security::lock_all` (pont agent…).
+    pub(crate) lock_hooks: Mutex<Vec<security::LockHook>>,
+    /// Minuteur d'inactivité et réglages de verrouillage (C1, C2).
+    pub(crate) security: security::Security,
+    /// Pont « Agent IA » (courtier, canal local, intégrité de l'inventaire).
+    pub(crate) agent: agent::AgentBridge,
 }
 
 fn secret(mut s: String) -> Secret {
@@ -203,18 +216,21 @@ async fn with_vault_blocking<T: Send + 'static>(
 #[tauri::command]
 async fn vault_create(state: State<'_, AppState>, password: String) -> CmdResult<()> {
     let pw = Zeroizing::new(password);
-    with_vault_blocking(state.vault.clone(), move |v| v.create(&pw)).await
+    let r = with_vault_blocking(state.vault.clone(), move |v| v.create(&pw)).await;
+    security::refresh_masker(&state);
+    r
 }
 
 #[tauri::command]
-async fn vault_unlock(state: State<'_, AppState>, password: String) -> CmdResult<()> {
-    let pw = Zeroizing::new(password);
-    with_vault_blocking(state.vault.clone(), move |v| v.unlock(&pw)).await
+async fn vault_unlock(app: tauri::AppHandle, state: State<'_, AppState>, password: String) -> CmdResult<unlock2fa::UnlockOutcome> {
+    // Second facteur éventuel (A2F au déverrouillage, clé de sécurité absente) : voir `unlock2fa`.
+    unlock2fa::vault_unlock(&app, &state, password).await
 }
 
+/// Verrouillage manuel : passe par le verrouillage centralisé (tâches annulées, crochets, audit).
 #[tauri::command]
-fn vault_lock(state: State<'_, AppState>) {
-    state.vault.lock().unwrap().lock();
+fn vault_lock(app: tauri::AppHandle, state: State<'_, AppState>) {
+    security::lock_all(&app, &state, security::LockReason::Manual);
 }
 
 #[tauri::command]
@@ -242,11 +258,7 @@ fn vault_add_key(
     private_key: String,
     passphrase: Option<String>,
 ) -> CmdResult<CredentialSummary> {
-    state
-        .vault
-        .lock()
-        .unwrap()
-        .add_private_key(name, secret(private_key), opt_secret(passphrase))
+    security::vault_change(&state, |v| v.add_private_key(name, secret(private_key), opt_secret(passphrase)))
 }
 
 #[tauri::command]
@@ -266,16 +278,12 @@ fn vault_import_key_file(
     } else {
         name
     };
-    state
-        .vault
-        .lock()
-        .unwrap()
-        .add_private_key(name, secret(pem), opt_secret(passphrase))
+    security::vault_change(&state, |v| v.add_private_key(name, secret(pem), opt_secret(passphrase)))
 }
 
 #[tauri::command]
 fn vault_generate_key(state: State<'_, AppState>, name: String, comment: String) -> CmdResult<CredentialSummary> {
-    state.vault.lock().unwrap().generate_key(name, comment)
+    security::vault_change(&state, |v| v.generate_key(name, comment))
 }
 
 #[tauri::command]
@@ -285,18 +293,16 @@ fn vault_add_password(
     username: Option<String>,
     password: String,
 ) -> CmdResult<CredentialSummary> {
-    state
-        .vault
-        .lock()
-        .unwrap()
-        .add_password(name, username.filter(|u| !u.is_empty()), secret(password))
+    security::vault_change(&state, |v| v.add_password(name, username.filter(|u| !u.is_empty()), secret(password)))
 }
 
 #[tauri::command]
 async fn vault_import_backup(state: State<'_, AppState>, token: String, password: String) -> CmdResult<usize> {
     let pw = Zeroizing::new(password);
     let path = state.grants.path(&token, false)?;
-    with_vault_blocking(state.vault.clone(), move |v| v.import_backup(&path, &pw)).await
+    let r = with_vault_blocking(state.vault.clone(), move |v| v.import_backup(&path, &pw)).await;
+    security::refresh_masker(&state);
+    r
 }
 
 // ───────────────────────────── Sauvegarde complète ─────────────────────────────
@@ -386,6 +392,7 @@ async fn backup_restore(
         b.restore_config(replace, apply_sensitive_changes, &mut inv, &mut known, &state.net)?
     };
     report.credentials = credentials;
+    security::refresh_masker(&state);
     state.audit.log("sauvegarde", "restauration", &format!("{} hôte(s), {} changement(s) sensible(s){}", report.hosts, report.changes.len(), if report.applied_sensitive { " appliqués" } else { "" }));
     let _ = app.emit("inventory-changed", ());
     Ok(report)
@@ -410,7 +417,7 @@ fn vault_reveal_password(state: State<'_, AppState>, id: Uuid, master: Option<St
 fn vault_update_password(state: State<'_, AppState>, id: Uuid, username: Option<String>, password: Option<String>) -> CmdResult<()> {
     let pw = password.filter(|p| !p.is_empty()).map(secret);
     let changed = pw.is_some();
-    state.vault.lock().unwrap().update_password(id, username, pw)?;
+    security::vault_change(&state, |v| v.update_password(id, username, pw))?;
     state.audit.log("coffre", &id.to_string(), if changed { "modification d'un mot de passe" } else { "modification de l'utilisateur" });
     Ok(())
 }
@@ -426,7 +433,7 @@ fn known_hosts_remove_many(state: State<'_, AppState>, hosts: Vec<String>) -> Cm
 #[tauri::command]
 fn vault_delete(state: State<'_, AppState>, id: Uuid) -> CmdResult<()> {
     state.audit.log("coffre", &id.to_string(), "suppression d'une entrée");
-    state.vault.lock().unwrap().delete(id)
+    security::vault_change(&state, |v| v.delete(id))
 }
 
 #[tauri::command]
@@ -1242,13 +1249,27 @@ fn init_state(app: &tauri::App) -> Result<AppState, Box<dyn std::error::Error>> 
         tracing::warn!("protection du dossier de données : {e}");
     }
     tracing::info!("données applicatives : {}", dir.display());
+    // Masquage par valeur (C4) partagé avec le journal des actions et l'audit.
+    let masker = Arc::new(std::sync::RwLock::new(shelldeck_core::redact::SecretMasker::empty()));
+    let history = Arc::new(History::new(dir.join("history.jsonl")));
+    history.set_masker(masker.clone());
+    let audit = shelldeck_core::audit::AuditLog::open(&dir);
+    audit.set_masker(masker.clone());
+    // Pont agent : empreinte d'intégrité de l'inventaire écrite à chaque sauvegarde (C5).
+    let agent = agent::AgentBridge::new(app.handle().clone(), &dir);
+    let mut inventory = Inventory::load(dir.join("inventory.json"))?;
+    inventory.set_save_hook(agent.inventory_hook());
     Ok(AppState {
-        inventory: Mutex::new(Inventory::load(dir.join("inventory.json"))?),
+        agent,
+        masker,
+        lock_hooks: Mutex::new(Vec::new()),
+        security: security::Security::load(&dir),
+        inventory: Mutex::new(inventory),
         vault: Arc::new(Mutex::new(Vault::new(dir.join("vault.json")))),
         known: Arc::new(Mutex::new(KnownHosts::load(dir.join("known_hosts.json"))?)),
         sessions: Arc::new(SessionManager::default()),
         files: FileManager::default(),
-        history: Arc::new(History::new(dir.join("history.jsonl"))),
+        history,
         net: Arc::new(NetState::load(&dir)),
         jobs: Arc::new(Mutex::new(HashMap::new())),
         outputs: Arc::new(Mutex::new(HashMap::new())),
@@ -1262,7 +1283,7 @@ fn init_state(app: &tauri::App) -> Result<AppState, Box<dyn std::error::Error>> 
         wave_gates: Default::default(),
         arp: shelldeck_core::drift::ArpHistory::load(&dir),
         data_dir: dir.clone(),
-        audit: shelldeck_core::audit::AuditLog::open(&dir),
+        audit,
     })
 }
 
@@ -1287,6 +1308,12 @@ pub fn run() {
             monitoring::wire(app.handle(), &monitor);
             tauri::async_runtime::spawn(async move { monitor.start_all() });
             app.manage(state);
+            // Pont agent : coupure au verrouillage, bail, intégrité de l'inventaire.
+            agent::wire(app.handle());
+            // Verrouillage automatique piloté par le backend (C1).
+            security::start_idle_timer(app.handle().clone());
+            // Verrouillage au retrait de la clé de sécurité (F7 b).
+            keywatch::start(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1304,6 +1331,15 @@ pub fn run() {
             vault_create,
             vault_unlock,
             vault_lock,
+            security::activity_ping,
+            security::security_get,
+            security::security_set_idle,
+            security::security_set_close_sessions,
+            unlock2fa::vault_unlock_second_factor,
+            unlock2fa::vault_unlock_cancel,
+            unlock2fa::security_set_unlock_2fa,
+            keywatch::keywatch_status,
+            keywatch::security_set_key_removal_lock,
             vault_change_password,
             vault_export,
             vault_list,
@@ -1418,6 +1454,34 @@ pub fn run() {
             local_home,
             text_file_read,
             text_file_write,
+            factors::factors_list,
+            factors::factors_availability,
+            factors::factors_totp_begin,
+            factors::factors_totp_confirm,
+            factors::factors_backup_generate,
+            factors::factors_fido2_enroll,
+            factors::factors_fido2_bind,
+            factors::factors_hello_enroll,
+            factors::factors_remove,
+            factors::factors_verify,
+            agent::agent_status,
+            agent::agent_policy_get,
+            agent::agent_policy_save,
+            agent::agent_policy_cancel_pending,
+            agent::agent_enable,
+            agent::agent_cut,
+            agent::agent_tokens,
+            agent::agent_token_create,
+            agent::agent_token_revoke,
+            agent::agent_approvals,
+            agent::agent_approve,
+            agent::agent_reject,
+            agent::agent_activity,
+            agent::agent_alerts_clear,
+            agent::agent_inventory_trust,
+            agent::agent_runbooks,
+            agent::agent_runbooks_import,
+            agent::agent_mcp_snippet,
         ])
         .build(tauri::generate_context!())
         .expect("échec du démarrage de ShellDeck")
@@ -1425,11 +1489,8 @@ pub fn run() {
             if let RunEvent::Exit = event {
                 // Effacement des secrets déchiffrés et fermeture propre des sessions.
                 if let Some(state) = app.try_state::<AppState>() {
-                    for (_, j) in state.jobs.lock().unwrap().drain() {
-                        j.abort();
-                    }
-                    state.vault.lock().unwrap().lock();
-                    state.sessions.close_all();
+                    // Coffre, masquage, tâches, sessions et explorateurs, crochets (pont agent).
+                    security::lock_all(app, &state, security::LockReason::Shutdown);
                     state.tunnels.stop_all();
                     state.monitor.stop_all();
                     for c in state.files.drain() {

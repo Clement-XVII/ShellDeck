@@ -799,3 +799,135 @@ async fn switch_command_in_mass_uses_keyboard_interactive_and_cli() {
         other => panic!("échec attendu, obtenu {:?}", other.err()),
     }
 }
+
+// ───────────────────────────── Pont agent, de bout en bout ─────────────────────────────
+
+struct AgentTestEnv {
+    dir: std::path::PathBuf,
+    inv: Mutex<Inventory>,
+    vault: Mutex<Vault>,
+    masker: Arc<std::sync::RwLock<shelldeck_core::redact::SecretMasker>>,
+    known: Arc<Mutex<KnownHosts>>,
+    history: Arc<History>,
+    audit: shelldeck_core::audit::AuditLog,
+}
+
+impl shelldeck_core::agent::AgentEnv for AgentTestEnv {
+    fn data_dir(&self) -> std::path::PathBuf {
+        self.dir.clone()
+    }
+    fn configs_dir(&self) -> std::path::PathBuf {
+        self.dir.join("configs")
+    }
+    fn with_state(&self, f: &mut dyn FnMut(&Inventory, &mut Vault)) {
+        let inv = self.inv.lock().unwrap();
+        let mut v = self.vault.lock().unwrap();
+        f(&inv, &mut v)
+    }
+    fn masker(&self) -> Arc<std::sync::RwLock<shelldeck_core::redact::SecretMasker>> {
+        self.masker.clone()
+    }
+    fn known_hosts(&self) -> Arc<Mutex<KnownHosts>> {
+        self.known.clone()
+    }
+    fn history(&self) -> Arc<History> {
+        self.history.clone()
+    }
+    fn audit(&self, caller: &str, action: &str, target: &str, detail: &str) {
+        self.audit.log_as(caller, action, target, detail)
+    }
+    fn monitor_status(&self, _host_id: Uuid) -> Vec<serde_json::Value> {
+        vec![]
+    }
+    fn notify(&self, _n: shelldeck_core::agent::Notice) {}
+}
+
+/// run_command via le courtier contre le serveur SSH de test : identifiant du dossier de l'agent
+/// injecté côté Rust, sortie (qui reprend la commande, donc le secret) masquée, clé d'hôte
+/// inconnue refusée (jamais de `trust_unknown` pour l'agent).
+#[tokio::test]
+async fn agent_broker_runs_a_command_end_to_end() {
+    use shelldeck_core::agent::{policy, rules::AllowRule, tokens::TokenStore, AgentMode, Broker, MassExecutor, PolicyInput};
+    use shelldeck_core::agentlink::{LinkHandler, LinkRequest, PeerInfo};
+    const PW: &str = "Agent-Pw-123456";
+    let server_key = random_key();
+    let mut env = setup(1);
+    let port = start_server_full(server_key.clone(), env.client_pub.clone(), russh::Preferred::default(), AuthMode::Password(PW.into())).await;
+    let dir = env._dir.path().to_path_buf();
+    // Identifiant dans le dossier du coffre réservé à l'agent.
+    let folder = env.vault.folder_save(shelldeck_core::vault::VaultFolder { id: Uuid::new_v4(), name: "agent".into() }).unwrap();
+    let cred = env.vault.add_password("agent-ops".into(), Some("agent-ops".into()), shelldeck_core::vault::Secret::new(PW.into())).unwrap();
+    env.vault.set_folder(cred.id, Some(folder.id)).unwrap();
+    let mut h = env.inv.host(env.host_id).unwrap().clone();
+    h.port = Some(port);
+    h.key_id = None;
+    h.password_id = Some(cred.id);
+    env.inv.upsert_host(h.clone()).unwrap();
+    // Même serveur sous un autre nom : clé d'hôte jamais vue.
+    let mut unknown = h.clone();
+    unknown.id = Uuid::new_v4();
+    unknown.name = "inconnu".into();
+    unknown.address = "localhost".into();
+    env.inv.upsert_host(unknown.clone()).unwrap();
+    env.known
+        .lock()
+        .unwrap()
+        .add(
+            &format!("127.0.0.1:{port}"),
+            "ssh-ed25519",
+            &server_key.public_key().fingerprint(russh::keys::HashAlg::Sha256).to_string(),
+            &server_key.public_key().to_openssh().unwrap(),
+        )
+        .unwrap();
+    let integrity = shelldeck_core::agent::integrity::InventoryIntegrity::new(&dir, &dir.join("inv.json"));
+    integrity.unlock(env.vault.derive_subkey(shelldeck_core::agent::integrity::MAC_KEY_PURPOSE).unwrap());
+    let pkey = env.vault.derive_subkey(policy::POLICY_KEY_PURPOSE).unwrap();
+    let inp = PolicyInput {
+        hosts: vec![h.id, unknown.id],
+        mode: AgentMode::ReadOnly,
+        allowlist: vec![AllowRule { pattern: "echo".into(), prefix: true, write: false, interpreter: None }],
+        credential_folder: Some(folder.id),
+        ..Default::default()
+    };
+    let creds = policy::CredIndex::from_vault(&env.vault).unwrap();
+    let (mut pol, w) = policy::resolve(&inp, &env.inv, None, &creds, &[], chrono::Utc::now()).unwrap();
+    pol.effective_at = pol.saved_at;
+    // Ancres (anti-retour arrière) dans le coffre, comme dans l'application.
+    let vault_m = Arc::new(Mutex::new(std::mem::replace(&mut env.vault, Vault::new(dir.join("autre.json")))));
+    policy::save(&dir, &pkey, pol, None, w, vault_m.as_ref()).unwrap();
+    let tkey = vault_m.lock().unwrap().derive_subkey(shelldeck_core::agent::tokens::TOKENS_KEY_PURPOSE).unwrap();
+    let token = TokenStore::open(&dir, &tkey, vault_m.clone()).unwrap().create("e2e", false).unwrap().token.to_string();
+    env.vault = std::mem::replace(&mut *vault_m.lock().unwrap(), Vault::new(dir.join("autre.json")));
+    let masker = Arc::new(std::sync::RwLock::new(shelldeck_core::redact::SecretMasker::from_values(env.vault.secret_values())));
+    let agent_env = Arc::new(AgentTestEnv {
+        dir: dir.clone(),
+        inv: Mutex::new(std::mem::replace(&mut env.inv, Inventory::detached(Default::default()))),
+        vault: Mutex::new(std::mem::replace(&mut env.vault, Vault::new(dir.join("autre.json")))),
+        masker,
+        known: env.known.clone(),
+        history: Arc::new(History::new(dir.join("history.jsonl"))),
+        audit: shelldeck_core::audit::AuditLog::open(&dir),
+    });
+    let broker = Broker::new(agent_env.clone(), Arc::new(MassExecutor), integrity);
+    broker.enable(Duration::from_secs(600), "test".into(), tokio::sync::watch::channel(false).0);
+    let peer = PeerInfo { pid: Some(1), user: Some("u".into()), exe: None };
+    let call = |host: &str| LinkRequest {
+        id: 1,
+        token: zeroize::Zeroizing::new(token.clone()),
+        tool: "run_command".into(),
+        args: serde_json::json!({ "host": host, "command": format!("echo {PW}") }),
+    };
+    let r = broker.call(&peer, call("local")).await;
+    assert!(r.ok, "{:?}", r.error);
+    let out = r.result["output"].as_str().unwrap();
+    assert!(out.contains("ran: echo ***"), "{out}");
+    assert!(!out.contains(PW) && !out.contains("127.0.0.1"), "{out}");
+    assert_eq!(r.result["exitCode"], 0);
+    // Clé d'hôte inconnue : refus, et elle n'est pas enregistrée.
+    let r = broker.call(&peer, call("inconnu")).await;
+    let text = format!("{:?} {:?}", r.error, r.result);
+    assert!(!r.result["ok"].as_bool().unwrap_or(false), "{text}");
+    assert!(!text.contains(PW));
+    assert!(env.known.lock().unwrap().list().iter().all(|k| !k.host.starts_with("localhost")));
+    assert!(agent_env.audit.verify().ok);
+}

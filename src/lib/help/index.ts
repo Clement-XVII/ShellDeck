@@ -1,5 +1,5 @@
 import { app } from "../state.svelte";
-import type { HelpBook, HelpDoc, HelpKey } from "./types";
+import type { HelpBase, HelpBook, HelpDoc, HelpKey } from "./types";
 import { fr } from "./fr";
 import { en } from "./en";
 import { extraEn, extraFr, type HelpExtra } from "./extra";
@@ -7,10 +7,11 @@ import { extraEn, extraFr, type HelpExtra } from "./extra";
 export type { HelpKey, HelpDoc } from "./types";
 
 /** Fiche de base complétée (titre, introduction, sections ajoutées). */
-function merge(book: HelpBook, extra: HelpExtra): HelpBook {
-  const out = { ...book };
+function merge(book: HelpBase, extra: HelpExtra): HelpBook {
+  const out = { ...book } as HelpBook;
   for (const [k, x] of Object.entries(extra) as [HelpKey, NonNullable<HelpExtra[HelpKey]>][]) {
-    const d = out[k];
+    // Fiche absente de la base (écran récent) : entièrement fournie par extra.ts.
+    const d: HelpDoc = out[k] ?? { title: "", intro: "", sections: [] };
     out[k] = { ...d, title: x.title ?? d.title, intro: x.intro ?? d.intro, sections: [...d.sections, ...x.sections] };
   }
   return out;

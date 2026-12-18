@@ -25,11 +25,15 @@
   import StatusPage from "./lib/StatusPage.svelte";
   import FleetPage from "./lib/FleetPage.svelte";
   import AuditPage from "./lib/AuditPage.svelte";
+  import AgentPage from "./lib/AgentPage.svelte";
   import { listenMonitor, refreshMonitor } from "./lib/monitor.svelte";
   import LockScreen from "./lib/LockScreen.svelte";
+  import SecondFactorPrompt from "./lib/SecondFactorPrompt.svelte";
+  import { lockInfo } from "./lib/unlock2fa.svelte";
   import HelpPanel from "./lib/HelpPanel.svelte";
   import { listen } from "@tauri-apps/api/event";
-  import { api } from "./lib/api";
+  import { api, type SecurityLocked } from "./lib/api";
+  import { mass } from "./lib/mass.svelte";
   import { app, closeTab, hostById, isHomeTab, leaves, newHomeTab, onHome, PAGE_LABELS, refreshInventory, refreshShellProfiles, refreshVault, restoreOpenTabs, saveOpenTabs, savePref } from "./lib/state.svelte";
   import SessionSearch from "./lib/SessionSearch.svelte";
   import { termState } from "./lib/termreg.svelte";
@@ -38,7 +42,15 @@
   import { dnd } from "./lib/dnd.svelte";
   import { detachTab, receiveTab, type TerminalTab as TTab } from "./lib/detach.svelte";
 
-  let lastActivity = Date.now();
+  // Activité de l'utilisateur signalée au backend, qui pilote le verrouillage automatique (C1) ;
+  // au plus un signal toutes les 20 s.
+  let lastPing = 0;
+  function activity() {
+    const now = Date.now();
+    if (now - lastPing < 20_000) return;
+    lastPing = now;
+    api.activityPing().catch(() => {});
+  }
 
   // Chaque onglet d'accueil est indépendant : page, fiche hôte ouverte, dossier filtré et position de
   // défilement sont mémorisés en le quittant et restaurés en y revenant.
@@ -100,7 +112,7 @@
   });
 
   function onKey(e: KeyboardEvent) {
-    lastActivity = Date.now();
+    activity();
     if (e.key === "F1") {
       e.preventDefault();
       app.helpOpen = !app.helpOpen;
@@ -152,18 +164,29 @@
     const unReattach = listen<TTab>("tab-reattach", (e) => receiveTab(e.payload));
     // Pastilles allumé / éteint des hôtes.
     const stopStatus = startStatusLoop();
-    // Verrouillage automatique du coffre (et de l'interface) après inactivité.
-    const timer = setInterval(async () => {
-      const mins = app.prefs.autoLockMinutes;
-      if (mins <= 0 || Date.now() - lastActivity <= mins * 60_000) return;
-      if (app.vault.unlocked) {
-        await api.vaultLock();
-        await refreshVault();
+    // Verrouillage automatique piloté par le backend (minuteur côté Rust) : l'interface lui transmet
+    // le délai choisi et reflète chaque verrouillage (coffre, tâches annulées, écran de verrouillage).
+    api.securitySetIdle(app.prefs.autoLockMinutes).catch(() => {});
+    activity();
+    const unLocked = listen<SecurityLocked>("security-locked", async (e) => {
+      for (const j of mass.jobs) {
+        if (!j.running) continue;
+        j.running = false;
+        j.waiting = null;
+        for (const r of j.rows) if (r.state === "queued" || r.state === "running") r.state = "cancelled";
+        j.error = tr("Annulé : coffre verrouillé");
       }
-      if (app.prefs.lockUi && app.vault.exists && !app.locked) app.locked = true;
-    }, 20_000);
+      await refreshVault();
+      // Verrouillage manuel du coffre : l'interface reste ouverte, comme avant.
+      // Retrait de la clé de sécurité : écran de verrouillage dans tous les cas (réglage lockUi ignoré).
+      const force = e.payload.reason === "keyRemoved";
+      if (e.payload.reason !== "manual" && e.payload.reason !== "shutdown" && (app.prefs.lockUi || force) && app.vault.exists && !app.locked) {
+        lockInfo.reason = e.payload.reason;
+        app.locked = true;
+      }
+    });
     return () => {
-      clearInterval(timer);
+      unLocked.then((f) => f());
       stopStatus();
       stopMonitor();
       unReattach.then((f) => f());
@@ -172,7 +195,7 @@
   });
 </script>
 
-<svelte:window onkeydowncapture={onKeyCapture} onkeydown={onKey} onmousedown={() => (lastActivity = Date.now())} />
+<svelte:window onkeydowncapture={onKeyCapture} onkeydown={onKey} onmousedown={activity} onwheel={activity} />
 
 <div class="shell">
   <Sidebar />
@@ -216,7 +239,8 @@
         {:else if app.page === "audit"}<AuditPage />
         {:else if app.page === "vault"}<VaultPage />
         {:else if app.page === "knownHosts"}<KnownHostsPage />
-        {:else if app.page === "settings"}<SettingsPage />{/if}
+        {:else if app.page === "settings"}<SettingsPage />
+        {:else if app.page === "agent"}<AgentPage />{/if}
       </div>
       <!-- Les onglets restent montés quand ils sont masqués : les sessions ne sont pas coupées. -->
       {#each app.tabs.filter((x) => x.kind !== "home") as t (t.id)}
@@ -246,6 +270,7 @@
 <VarsDialog />
 {#if termState.searchOpen}<SessionSearch />{/if}
 {#if app.locked}<LockScreen />{/if}
+<SecondFactorPrompt />
 {#if fsHint}<div class="fshint">{tr("F11 pour quitter le plein écran")}</div>{/if}
 {#if dnd.active}
   <div class="dragghost" class:none={dnd.over === null} style="left:{dnd.x + 14}px;top:{dnd.y + 10}px">{dnd.label}</div>

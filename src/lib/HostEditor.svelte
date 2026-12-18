@@ -436,7 +436,7 @@
           </div>
         </details>
       </section>
-    {:else}
+    {:else if host.protocol !== "winrm"}
       <section class="card">
         {#if host.protocol === "serial"}
           <h3>{t("Port série")}</h3>
@@ -492,7 +492,7 @@
     {/if}
     {#if !isNetworkDevice(host)}
       <section class="card">
-        <details class="adv">
+        <details class="adv flat">
           <summary>
             <Icon name="files" size={13} /> <span title={t("SMB utilise l'utilisateur et le mot de passe de l'hôte (vide = votre compte Windows). FTPS et NFS : réglages ci-dessous.")}>{t("Accès aux fichiers")}</span>
             {#if filesSet}<span class="badge">{t("personnalisés")}</span>{/if}
@@ -613,6 +613,11 @@
   .two > .field {
     flex: 1;
   }
+  /* Case à cocher placée à côté d’un champ : alignée sur la zone de saisie, pas sur le libellé. */
+  .two > label.row {
+    align-self: flex-end;
+    min-height: 32px;
+  }
   .two > .small-field {
     flex: 0 0 120px;
   }
@@ -689,6 +694,17 @@
     border-radius: 8px;
     background: var(--accent-soft);
     color: var(--accent);
+  }
+  /* Section repliable qui occupe toute une carte : pas de second cadre. */
+  .adv.flat {
+    border: none;
+    margin-top: 0;
+  }
+  .adv.flat > summary {
+    padding: 0 0 4px;
+  }
+  .adv.flat > .advbody {
+    padding: 6px 0 0;
   }
   .advbody {
     display: flex;

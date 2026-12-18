@@ -1,83 +1,199 @@
-# ShellDeck — sécurité
+# ShellDeck — security
 
-Ce document résume les protections en place, les vérifications à faire avant chaque version et
-les risques résiduels connus.
+This document summarizes the protections in place, the checks to run before each release and the
+known residual risks.
 
-> ShellDeck est un logiciel **en version bêta**, déconseillé en production (voir le README).
+> ShellDeck is **beta** software, not recommended for production use (see the README).
 
-## Signaler une faille
+## Reporting a vulnerability
 
-**N'ouvrez pas de ticket public** pour une faille de sécurité. Utilisez le signalement privé de
-GitHub : onglet **Security** du dépôt > **Report a vulnerability**. Indiquez la version, le
-système, les étapes pour reproduire et l'impact estimé ; retirez toute donnée réelle (adresses,
-noms de machines, comptes, mots de passe).
+**Do not open a public issue** for a security vulnerability. Use GitHub private reporting: the
+repository's **Security** tab > **Report a vulnerability**. Include the version, the system, the
+steps to reproduce and the estimated impact; remove any real data (addresses, machine names,
+accounts, passwords).
 
-Le projet étant maintenu sur le temps libre, aucun délai de réponse n'est garanti ; les failles
-confirmées sont corrigées en priorité et mentionnées dans les notes de version.
+As the project is maintained in spare time, no response time is guaranteed; confirmed
+vulnerabilities are fixed as a priority and mentioned in the release notes.
 
-## Protections en place
+## Protections in place
 
-| Domaine | Mesure |
+| Area | Measure |
 |---|---|
-| Coffre | Argon2id (64 Mio, 3 passes, 4 voies) + XChaCha20-Poly1305, en-tête KDF en données associées, nonce neuf à chaque écriture, `zeroize`. Paramètres Argon2 bornés à la lecture (≤ 512 Mio, ≤ 10 passes, ≤ 16 voies). |
-| Sauvegarde | Format v2 entièrement chiffré et authentifié (même schéma que le coffre), mot de passe obligatoire. Les sauvegardes v1 sont signalées « non protégées » et exigent une confirmation ; les changements sensibles (adresse, port, protocole, rebond, identifiants, options SSH) ne sont appliqués qu'après confirmation. |
-| SSH | Clé d'hôte épinglée (TOFU explicite, changement bloquant, vérifiée à chaque rebond). Méthode `none` détectée : identification dans la console, actions de masse refusées sauf option d'hôte. Seules les méthodes annoncées par le serveur sont tentées, une fois. Algorithmes anciens uniquement sur option explicite de l'hôte, signalés sur la session et dans les résultats de masse. ECDH préféré au group-exchange (groupes < 2048 bits refusés). `ProxyCommand` et options inconnues refusées. |
-| Actions de masse | Arrêt après N échecs d'authentification consécutifs (3 par défaut), keyboard-interactive désactivé en masse, concurrence plafonnée à 8 pour Windows Update avec redémarrage, sortie bornée (1 Mo par hôte vers l'interface). |
-| Windows Update | Dossier `%ProgramData%\ShellDeck` vérifié (propriétaire SYSTEM/Administrateurs, aucun droit d'écriture pour d'autres comptes, pas de lien) ou créé avec une ACL restreinte ; abandon sinon. Empreinte SHA-256 du script vérifiée juste avant le lancement de la tâche SYSTEM. |
-| SFTP | Noms reçus filtrés (séparateurs, `:`, noms réservés Windows, points/espaces finaux), destination jamais hors du dossier choisi, liens et jonctions non suivis, profondeur ≤ 64, 200 000 entrées maximum, téléchargement refusé dans les dossiers système. |
-| Terminal | Collage « bracketed » (`term.paste`), confirmation pour un texte multi-lignes, long, ou en diffusion. Collage d'un secret du coffre refusé par défaut sur Telnet / TCP brut. Pas d'addon presse-papiers ni de liens. |
-| Redirections | Écoute limitée à la boucle locale sauf option explicite ; SOCKS5 : négociation ≤ 10 s, 64 connexions maximum. |
-| Interface | CSP de production stricte (`object-src 'none'`, `base-uri 'none'`, `form-action 'none'`, `frame-ancestors 'none'`, pas de WebSocket), `devCsp` séparée. Aucun `{@html}` / `innerHTML` (vérifié par `npm run check`). Les fichiers ne sont lus / écrits qu'à travers un jeton délivré par une boîte de dialogue ouverte côté Rust (le webview n'a plus le droit d'ouvrir de boîte de dialogue). |
-| Fichiers locaux | Dossier de données réservé à l'utilisateur (ACL Windows sans héritage : utilisateur + SYSTEM ; Unix 0700/0600). Écriture atomique avec fichier temporaire au nom unique. |
-| Journal | Sortie tronquée à 8 Ko, masquage des motifs de secrets courants, rotation sur 5 fichiers. Ce n'est **pas** un journal d'audit infalsifiable. |
-| Export CSV | Cellules neutralisées contre l'injection de formules (`=`, `+`, `-`, `@`, tabulation, retour chariot). |
+| Vault | Argon2id (64 MiB, 3 passes, 4 lanes) + XChaCha20-Poly1305, KDF header as associated data, fresh nonce on every write, `zeroize`. Argon2 parameters bounded when read (≤ 512 MiB, ≤ 10 passes, ≤ 16 lanes). |
+| Backup | Format v2, fully encrypted and authenticated (same scheme as the vault), password mandatory. v1 backups are flagged as "unprotected" and require confirmation; sensitive changes (address, port, protocol, jump host, credentials, SSH options) are only applied after confirmation. |
+| SSH | Pinned host key (explicit TOFU, blocking on change, verified on every jump). `none` method detected: identification in the console, bulk actions refused unless enabled by a host option. Only the methods advertised by the server are tried, once. Legacy algorithms only on an explicit host option, flagged on the session and in bulk results. ECDH preferred over group-exchange (groups < 2048 bits refused). `ProxyCommand` and unknown options refused. |
+| Bulk actions | Stop after N consecutive authentication failures (3 by default), keyboard-interactive disabled in bulk mode, concurrency capped at 8 for Windows Update with reboot, bounded output (1 MB per host sent to the interface). |
+| Windows Update | `%ProgramData%\ShellDeck` folder verified (owned by SYSTEM/Administrators, no write access for other accounts, no link) or created with a restricted ACL; aborted otherwise. SHA-256 hash of the script verified right before the SYSTEM task is started. |
+| SFTP | Received names filtered (separators, `:`, Windows reserved names, trailing dots/spaces), destination never outside the chosen folder, links and junctions not followed, depth ≤ 64, 200,000 entries maximum, download refused into system folders. |
+| Terminal | Bracketed paste (`term.paste`), confirmation for multi-line, long or broadcast text. Pasting a vault secret refused by default on Telnet / raw TCP. No clipboard or links addon. |
+| Forwarding | Listening restricted to loopback unless explicitly enabled; SOCKS5: negotiation ≤ 10 s, 64 connections maximum. |
+| Interface | Strict production CSP (`object-src 'none'`, `base-uri 'none'`, `form-action 'none'`, `frame-ancestors 'none'`, no WebSocket), separate `devCsp`. No `{@html}` / `innerHTML` (checked by `npm run check`). Files are only read / written through a token issued by a dialog opened on the Rust side (the webview is no longer allowed to open dialogs). |
+| Local files | Data folder restricted to the user (Windows ACL without inheritance: user + SYSTEM; Unix 0700/0600). Atomic writes with a uniquely named temporary file. |
+| Log | Output truncated to 8 KB, common secret patterns masked, rotation over 5 files. This is **not** a tamper-evident audit log. |
+| CSV export | Cells neutralized against formula injection (`=`, `+`, `-`, `@`, tab, carriage return). |
+| Locking | Inactivity timer **on the Rust side**: the vault locks even if the interface is unresponsive. Locking cancels all running bulk actions (the copies of passwords and keys they held are destroyed), cuts off the agent bridge and, optionally, closes open sessions and file explorers. |
+| Production | The "production" status is enforced by the **backend**: a bulk action on a production host, or going through a production jump host, is refused without the reinforced confirmation. Unknown chain, missing jump host or loop: treated as production (fail closed). |
+| Masking | In addition to patterns (`password=`…), every value stored in the vault is masked by exact value and its variants (base64, hexadecimal, URL, JSON, escaped line breaks), as are PEM private key blocks. Applied to action results, the log, the audit log, errors and everything sent to the agent. |
+| Two-factor authentication | TOTP (RFC 6238, anti-replay, 5 failures → 5 min lockout), 10 single-use recovery codes (Argon2id-hashed), FIDO2 key (Windows WebAuthn API; U2F on Linux) and Windows Hello (TPM-bound key). Factors sealed in `factors.json` (XChaCha20-Poly1305, vault subkey). Adding or removing a factor requires the master password and an already registered factor. Optional: factor required to unlock the vault (the vault stays closed for all commands until the second factor is validated). |
+| Security key | Optional: removing the registered FIDO2 key immediately locks the vault and the interface, cancels running actions and closes sessions. Failed enumeration → treated as removed. Plugging the key back in unlocks nothing. |
+| AI agent | See the "AI agent bridge" section below. |
 
-## Avant chaque version
+## AI agent bridge (MCP)
+
+The bridge lets an agent (Hermes, Claude Code, Codex…) request actions on hosts **without ever
+knowing the credentials**: the agent names a host, ShellDeck injects the authentication on the
+Rust side.
+
+**Invariants**
+- No vault secret reaches the agent: outputs **and error messages** masked by exact value and
+  its variants (base64, hexadecimal, URL, **Cisco type 7 encodings** for all 16 seeds), network
+  device secrets masked for all hosts (`password 7 …`, `enable secret 5 …`,
+  `snmp-server community`, `tacacs/radius-server key`, `isakmp key`, `pre-shared-key`…);
+  addresses and users of **every hop** in the chain replaced with the host name or `<user>`; no
+  tool returns an IP, user or credential name.
+- **Production: no path.** A production host, or one reachable through a production jump host,
+  is invisible to the agent (same response as "unknown host"), whether it is marked in the
+  inventory **or** pinned in the policy when the policy was saved. An inventory entry whose
+  address (or that of one of its jump hosts) is that of a production host — case, brackets,
+  trailing dot and IPv4-mapped IPv6 normalized — is also production; production addresses are
+  pinned in the policy.
+- **Frozen scope**: when the policy is saved, a fingerprint of each host in scope (address,
+  port, protocol, jump hosts, user, credentials and their folder, SSH and WinRM options) and of
+  the list of credentials in the agent's folder is sealed in the policy. Any change (address,
+  jump host, credential, credential dropped into the agent's folder…) blocks all calls ("Scope
+  changed" alert) until the policy is saved again (master password + 2FA, widening delay).
+- Bridge disabled by default, enabled for a limited lease (30 min by default); vault locked =
+  bridge cut off. The agent cannot unlock the vault, nor modify the inventory, the policy, the
+  vault or host keys. Unknown host key: refused (never trusted automatically).
+- Approvals and the policy go **only** through the ShellDeck interface; the agent's channel
+  exposes no approval endpoint.
+- "Cut" button with no authentication, immediate effect (lease, pending approvals and running
+  executions).
+
+**Measures**
+- Local channel: Windows named pipe restricted to the current account (protected ACL, remote
+  clients refused, first instance required against spoofing); Unix socket 0600 in a 0700
+  folder. The identity of the calling process (account, executable) is verified.
+- Per-agent tokens: displayed only once, stored hashed and sealed, revocable, bound to the
+  executable that first uses them. File reads/writes under a process lock (a revocation is never
+  lost). Revocation cancels the token's pending approvals and interrupts its running executions;
+  the token is re-checked after each approval and right before execution.
+- **Anti-rollback**: the fingerprint of the last written version of the policy, the tokens and
+  the 2FA factors is kept **in the encrypted vault** (two-phase write). An older copy put back in
+  place (revoked token re-authorized, broader policy, TOTP lockout reset, removed factor
+  restored) or a deleted file is refused as tampering.
+- Sealed policy (`agent-policy.json`, vault subkey): allowlisted scope, mode (read-only by
+  default / per-command approval / command allowlist), limits (1 host per call, rate, output
+  size, timeout), allowed vault folder, decoy hosts. Missing, tampered or unknown-version file:
+  everything is refused. A **widening** only takes effect after 60 s.
+- Unsafe WinRM never entrusted to the agent (target or jump host): CredSSP (credential
+  delegation), unverified certificate, Basic authentication over HTTP. These hosts are excluded
+  when the policy is saved (marked "not eligible" in the interface) and refused at execution.
+- Master password **and** two-factor authentication to enable the bridge, create a token or
+  modify the policy (strong factor required if one exists). Each command submitted for approval
+  is bound, through its fingerprint, to the proof of the second factor: single-use approval,
+  expiring after 60 s.
+- Automatically allowed commands: no metacharacters (`;`, `&&`, `|`, redirections,
+  substitutions, line breaks). After a prefix rule, only simple words (paths, names) are
+  accepted: no option (`-…`), no `=`, no wildcard, and no argument at all after a scriptable
+  program (`sed`, `awk`, `find`, `tar`, `git`, `xargs`, `env`, interpreters…); otherwise the
+  command goes to approval (refused in read-only mode). Backdoor patterns (`authorized_keys`,
+  account creation, `crontab`, scheduled tasks, `sudoers`…), including when designated by
+  wildcards (`authorized_ke?s`, `/etc/sudo*`), refused in automatic mode and flagged
+  "reinforced" at approval.
+- Approval card: invisible characters, long runs of spaces (≥ 8) and of blank lines (≥ 3)
+  rendered as markers, line and character counts shown, warning if the command extends beyond
+  the visible area.
+- Decoy host touched, production attempt, out of scope, repeated failures, different executable
+  or tampered policy: alert, and bridge cut off depending on the case.
+- Inventory integrity: HMAC fingerprint recomputed on every save by ShellDeck; an external
+  modification cuts off the bridge until it is validated in the AI agent tab. Once integrity has
+  been initialized (sealed marker, or existing policy / tokens), a **deleted** `inventory.mac` is
+  treated as tampering.
+- Audit of every call (allowed, refused, approved, expired): agent, token fingerprint, tool,
+  host, fingerprint of the command and of the output, approval method. Never the raw output.
+  A "started" entry is written **before** execution; an interrupted call (client gone,
+  cancellation, channel timeout) leaves an "abandoned" entry.
+- FIDO2 keys: "Key PIN required" option (user verification, enabled by default for new keys on
+  Windows), checked in the authenticator data on every verification. Unavailable on Linux (U2F).
+- The CLI refuses `run`, `unlock-setup`, `config-backup` and `collect` while the bridge is
+  enabled.
+
+## Before each release
 
 ```text
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-npm run check            # inclut la vérification « pas de rendu HTML brut »
-npm run audit:all        # npm audit (dépendances de production) + cargo audit
+npm run check            # includes the "no raw HTML rendering" check
+npm run audit:all        # npm audit (production dependencies) + cargo audit
 ```
 
-`cargo audit` s'installe avec `cargo install cargo-audit --locked`. À intégrer en CI (avec
-`cargo deny check` en option). `Cargo.lock` et `package-lock.json`
-sont versionnés avec les sources : les compilations sont reproductibles.
+`cargo audit` is installed with `cargo install cargo-audit --locked`. To be integrated in CI
+(with `cargo deny check` as an option). `Cargo.lock` and `package-lock.json` are versioned with
+the sources: builds are reproducible.
 
-Publier avec chaque version le fichier `SHA256SUMS.txt` (empreintes des exécutables et
-installeurs, généré par l'empaquetage). La **signature Authenticode** des installeurs NSIS/MSI
-nécessite un certificat de signature de code : tant qu'il n'y en a pas, Windows SmartScreen
-affiche un avertissement et seules les empreintes SHA-256 permettent de vérifier les fichiers.
+Publish the `SHA256SUMS.txt` file with each release (hashes of the executables and installers,
+generated by packaging). **Authenticode signing** of the NSIS/MSI installers requires a code
+signing certificate: until there is one, Windows SmartScreen shows a warning and only the
+SHA-256 hashes allow the files to be verified.
 
-## Risques résiduels connus
+## Known residual risks
 
-- **RUSTSEC-2023-0071** (crate `rsa`, attaque temporelle « Marvin ») : tiré par la
-  fonctionnalité `rsa` de russh, nécessaire aux équipements qui n'acceptent que `ssh-rsa`. Le
-  risque concerne surtout la signature avec une clé RSA **utilisateur** observée finement sur le
-  réseau ; préférer des clés utilisateur ed25519. Aucune version corrigée de `rsa` n'existe à ce
-  jour : la fonctionnalité est conservée tant que des équipements l'exigent.
-- **`ssh-key` 0.7.0-rc.12** : version candidate imposée par russh 0.65. Passer à la version
-  stable dès qu'une version de russh compatible est publiée.
-- **Algorithmes anciens** (SHA-1, CBC, 3DES, DH 1024 bits) : disponibles uniquement par hôte, sur
-  option explicite ; ils affaiblissent la confidentialité de la session concernée.
-- **Méthode « none »** : un équipement qui l'accepte n'authentifie personne au niveau SSH ; la
-  sécurité repose sur l'identification dans sa console.
-- **Journal et inventaire** : stockés en clair (sans secrets) dans le dossier de données ; une
-  personne ayant accès au compte Windows peut les lire ou les modifier.
-- **Surveillance et masquage** : le masquage des secrets dans le journal est « au mieux » ; un
-  secret dans un format inhabituel peut passer.
-- **CLI planifiée (DPAPI)** : `shelldeck-cli unlock-setup` mémorise le mot de passe maître
-  chiffré par DPAPI. Toute tâche ou tout programme exécuté sous **le même compte Windows** peut
-  donc ouvrir le coffre. Utiliser un compte de service et un dossier de données dédié, qui ne
-  contient que les identifiants des tâches (voir `packaging/CLI.md`). Le mot de passe n'est
-  jamais accepté en argument ni dans une variable d'environnement.
-- **Enregistrement des sessions** (désactivé par défaut) : la sortie du terminal est écrite sur
-  le disque, y compris un secret qu'une commande afficherait. La frappe n'est jamais enregistrée.
-- **Journal d'audit** : la chaîne d'empreintes détecte une modification, une suppression ou une
-  insertion. Elle n'empêche pas de remplacer tout le fichier par une chaîne recalculée. Pour une
-  preuve opposable, exporter régulièrement le journal **signé** et conserver l'empreinte finale
-  hors du poste.
-- **xterm `allowProposedApi`** : activé uniquement quand une règle de coloration (F18) est
-  active. Les décorations l'exigent. Le terminal n'expose aucune API supplémentaire au contenu
-  distant.
+- **RUSTSEC-2023-0071** (`rsa` crate, "Marvin" timing attack): pulled in by russh's `rsa`
+  feature, needed for devices that only accept `ssh-rsa`. The risk mainly concerns signing with
+  a **user** RSA key observed closely on the network; prefer ed25519 user keys. No fixed version
+  of `rsa` exists to date: the feature is kept as long as devices require it.
+- **`ssh-key` 0.7.0-rc.12**: release candidate required by russh 0.65. Move to the stable
+  version as soon as a compatible russh version is published.
+- **Legacy algorithms** (SHA-1, CBC, 3DES, 1024-bit DH): available only per host, on an explicit
+  option; they weaken the confidentiality of the session concerned.
+- **"none" method**: a device that accepts it authenticates nobody at the SSH level; security
+  relies on the identification in its console.
+- **Log and inventory**: stored in clear text (without secrets) in the data folder; anyone with
+  access to the Windows account can read or modify them. The inventory HMAC fingerprint detects
+  a modification made outside ShellDeck; a save made while the vault is locked is recomputed at
+  the next unlock, without being authenticated in the meantime.
+- **AI agent under the same account**: the bridge guarantees that secrets never enter the
+  agent's context or tools, not that a determined program running under the **same account**
+  cannot read ShellDeck's memory. Real isolation requires running the agent under another
+  account, in a container or a virtual machine (target architecture: a separate service that
+  holds only the agent's credentials — not shipped).
+- **Jump to production**: ShellDeck cannot prevent a non-production machine from having its own
+  access to production. Dedicated agent accounts and a restricted `sudoers` are recommended.
+- **Production aliases**: "same address" detection compares normalized addresses without DNS
+  resolution; another DNS name (or another IP) designating the same machine as a production
+  host is not recognized. Mark all entries of a sensitive machine as production.
+- **Full rollback**: the anti-rollback anchors are in the vault; putting back an old copy of the
+  vault **together** with the sealed files remains possible for anyone who controls the Windows
+  account. Likewise, `inventory.json` and `inventory.mac` restored together to an authentic
+  earlier version are accepted.
+- **Administrator's WinRM**: the WinRM restrictions (CredSSP, certificate, Basic over HTTP) apply
+  only to the agent.
+- **Output sent to the model provider**: everything the agent receives goes to its model's
+  provider. Prefer a local model for sensitive environments; masking only covers secrets known
+  to ShellDeck (a secret split across two output chunks, or encoded differently, may get
+  through; values shorter than 4 characters are ignored).
+- **Two-factor authentication**: TOTP is a shared secret stored on the computer; it protects
+  against a hijacked agent or a session left open, not against a fully compromised computer.
+  FIDO2 and Windows Hello are more robust; Windows Hello always accepts the PIN as a fallback. A
+  FIDO2 key enrolled without "Key PIN required" (or on Linux) only proves physical presence.
+  These protections are application-level: with the vault file **and** the master password, the
+  vault can still be decrypted outside ShellDeck.
+- **Key removal**: reliable only for USB keys; two keys of the same model without a serial
+  number cannot be told apart; NFC / Bluetooth keys are not monitored.
+- **CLI marker**: the CLI's refusal while the bridge is enabled relies on a marker file; it is a
+  safeguard, not a barrier.
+- **Monitoring and masking**: secret masking in the log is "best effort"; a secret in an unusual
+  format may get through.
+- **Scheduled CLI (DPAPI)**: `shelldeck-cli unlock-setup` stores the master password encrypted
+  with DPAPI. Any task or program running under **the same Windows account** can therefore open
+  the vault. Use a service account and a dedicated data folder that contains only the tasks'
+  credentials (see `packaging/CLI.md`). The password is never accepted as an argument or in an
+  environment variable.
+- **Session recording** (disabled by default): terminal output is written to disk, including a
+  secret that a command might display. Keystrokes are never recorded.
+- **Audit log**: the hash chain detects a modification, deletion or insertion. It does not
+  prevent the whole file from being replaced by a recomputed chain. For evidence that holds up,
+  regularly export the **signed** log and keep the final hash off the computer.
+- **xterm `allowProposedApi`**: enabled only when a highlighting rule (F18) is active.
+  Decorations require it. The terminal exposes no additional API to remote content.

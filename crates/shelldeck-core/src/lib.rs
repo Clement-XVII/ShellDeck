@@ -5,6 +5,9 @@
 //! fine couche d'adaptation au-dessus.
 
 pub mod ad;
+pub mod anchor;
+pub mod agent;
+pub mod agentlink;
 pub mod audit;
 pub mod backup;
 pub mod cli;
@@ -12,6 +15,7 @@ pub mod configs;
 pub mod csv_import;
 pub mod drift;
 pub mod error;
+pub mod factors;
 pub mod facts;
 pub mod fsutil;
 pub mod history;
@@ -31,6 +35,7 @@ pub mod monitor;
 pub mod netscan;
 pub mod rawterm;
 pub mod recording;
+pub mod redact;
 pub mod session;
 
 pub mod sftp;

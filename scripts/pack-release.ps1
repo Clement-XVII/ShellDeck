@@ -34,8 +34,8 @@ if (-not $SkipBuild) {
     Copy-Item "$root\rdp-helper\target\$triple\release\shelldeck-rdp.exe" "$root\src-tauri\binaries\shelldeck-rdp-$triple.exe" -Force
     npx tauri build --target $triple --bundles nsis
     if ($LASTEXITCODE) { throw "échec de la compilation de l'application" }
-    cargo build --release -p shelldeck-cli --target $triple
-    if ($LASTEXITCODE) { throw "échec de la compilation de la CLI" }
+    cargo build --release -p shelldeck-cli -p shelldeck-mcp --target $triple
+    if ($LASTEXITCODE) { throw "échec de la compilation de la CLI ou du pont MCP" }
   } finally { Pop-Location }
 }
 
@@ -48,10 +48,12 @@ Copy-Item "$t\bundle\nsis\$setup" $out
 $sig = "$t\bundle\nsis\$setup.sig"
 Copy-Item "$t\shelldeck.exe" "$out\ShellDeck-portable\ShellDeck.exe"
 Copy-Item "$t\shelldeck-cli.exe" "$out\ShellDeck-portable\shelldeck-cli.exe"
+Copy-Item "$t\shelldeck-mcp.exe" "$out\ShellDeck-portable\shelldeck-mcp.exe"
 Copy-Item "$root\rdp-helper\target\$triple\release\shelldeck-rdp.exe" "$out\ShellDeck-portable\shelldeck-rdp.exe"
 Copy-Item "$t\shelldeck-cli.exe" $out
+Copy-Item "$t\shelldeck-mcp.exe" $out
 New-Item -ItemType File "$out\ShellDeck-portable\shelldeck.portable" | Out-Null
-$docs = @("$root\packaging\LISEZMOI-TEST.txt", "$root\packaging\CLI.md", "$root\SECURITY.md")
+$docs = @("$root\packaging\LISEZMOI-TEST.txt", "$root\packaging\CLI.md", "$root\packaging\AGENT.md", "$root\SECURITY.md")
 $news = "$root\packaging\NOUVEAUTES-$v.txt"
 if (Test-Path $news) { $docs += $news }
 Copy-Item $docs $out
@@ -83,7 +85,7 @@ if (Test-Path $zip) { Remove-Item $zip }
 Compress-Archive -Path "$out\*" -DestinationPath $zip
 
 # Vérification de l'architecture (en-tête PE : 0xAA64 = ARM64, 0x8664 = x64).
-foreach ($f in "$out\ShellDeck-portable\ShellDeck.exe", "$out\shelldeck-cli.exe") {
+foreach ($f in "$out\ShellDeck-portable\ShellDeck.exe", "$out\shelldeck-cli.exe", "$out\shelldeck-mcp.exe") {
   $b = [IO.File]::ReadAllBytes($f); $pe = [BitConverter]::ToInt32($b, 0x3C); $m = [BitConverter]::ToUInt16($b, $pe + 4)
   "{0} : machine 0x{1:X4}" -f (Split-Path $f -Leaf), $m
 }

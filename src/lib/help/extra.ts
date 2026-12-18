@@ -98,6 +98,73 @@ export const extraFr: HelpExtra = {
           "Le clic droit sur un hôte ou sur un bouton RDP propose toujours les deux clients.",
         ],
       },
+      {
+        title: "Double authentification",
+        items: [
+          "Facteurs : application TOTP (code à 6 chiffres), clé de sécurité FIDO2 (toucher de la clé), Windows Hello (empreinte, visage ou PIN selon le poste), codes de secours à usage unique.",
+          "FIDO2 et Windows Hello sont des facteurs « forts » (preuve signée par un matériel) : ils sont exigés pour les actions les plus sensibles quand il en existe un. Enrôlez au moins deux facteurs et générez des codes de secours.",
+          "Ajouter ou retirer un facteur demande le mot de passe maître et, s'il en existe déjà un, la confirmation par un autre facteur. Les facteurs sont stockés chiffrés par le coffre (coffre déverrouillé requis).",
+          "TOTP : scannez le QR code (ou saisissez le secret) dans l'application, puis le premier code. Un code ne sert qu'une fois ; 5 codes faux bloquent les codes 5 minutes.",
+          "Windows Hello ne permet pas d'imposer la biométrie : le PIN Hello reste toujours accepté. Sous Linux : FIDO2 (accès /dev/hidraw requis) et TOTP.",
+          "Codes de secours : affichés une seule fois, chacun utilisable une fois. En générer de nouveaux invalide les anciens.",
+        ],
+      },
+      {
+        title: "Protection du déverrouillage",
+        items: [
+          "« Exiger un second facteur au déverrouillage » : après le mot de passe maître, le coffre reste fermé (rien ne démarre) jusqu'à la vérification d'un facteur (TOTP, FIDO2, Windows Hello ou code de secours), dans les 2 minutes. 5 codes faux bloquent les codes 5 minutes.",
+          "L'activer ou le désactiver demande le mot de passe maître et un facteur. Un facteur réel et des codes de secours sont exigés avant l'activation : les codes de secours sont le recours si la clé ou le téléphone est perdu.",
+          "CLI : avec ce réglage, shelldeck-cli --vault-prompt demande le mot de passe puis un code TOTP ou de secours (pas de FIDO2 ni de Hello à l'invite) ; le mot de passe mémorisé (unlock-setup) est refusé et supprimé à l'activation.",
+          "« Verrouiller quand la clé de sécurité est retirée » : activable une fois une clé FIDO2 USB enrôlée et branchée (mot de passe maître + facteur ; mot de passe maître seul pour désactiver). Au retrait (confirmé pendant environ 1,5 s), le coffre est verrouillé, les sessions fermées, les tâches annulées et l'écran de verrouillage s'affiche. Le retour de la clé ne déverrouille rien.",
+          "Si la clé est absente au déverrouillage, seul un code de secours ouvre le coffre (déverrouillage de secours, journalisé) ; la surveillance est alors suspendue jusqu'au prochain verrouillage, ce qui permet de désactiver le réglage si la clé est perdue.",
+          "Limites : les clés sont reconnues par VID:PID et numéro de série quand la clé l'expose (sinon deux clés du même modèle sont indiscernables) ; clés NFC et Bluetooth non surveillées (un « bail de présence », toucher la clé toutes les N minutes, n'est pas proposé). Ces contrôles sont applicatifs : le fichier du coffre reste chiffré par le seul mot de passe maître.",
+        ],
+      },
+    ],
+  },
+  agent: {
+    title: "Agent IA",
+    intro: "Pont local entre un agent IA (Hermes, Claude Code, Codex…) et vos hôtes, via le relais MCP shelldeck-mcp. L'agent ne voit jamais le coffre ni la production ; chaque action passe par la politique, l'audit et, si besoin, votre approbation.",
+    sections: [
+      {
+        title: "Mise en route",
+        items: [
+          "Enrôlez d'abord un second facteur (Paramètres › Double authentification) : il est exigé pour activer le pont, créer un jeton, modifier la politique et approuver une commande.",
+          "Politique : cochez les hôtes (ou des étiquettes, des dossiers), choisissez le mode, la liste blanche et les limites, puis « Enregistrer… » (mot de passe maître + facteur, fort s'il en existe un).",
+          "Jetons : créez un jeton par agent ; il n'est affiché qu'une fois. Placez-le dans un fichier lisible par vous seul (--token-file) ou dans SHELLDECK_AGENT_TOKEN.",
+          "Configuration MCP : copiez l'extrait du client (Hermes, Claude Code, Codex) dans son fichier de configuration. Guide complet : packaging/AGENT.md.",
+          "« Activer » ouvre le pont pour la durée du bail choisie ; il se coupe seul à l'échéance, au verrouillage du coffre et au retrait de la clé de sécurité.",
+        ],
+      },
+      {
+        title: "Garde-fous",
+        items: [
+          "« Couper » arrête tout immédiatement, sans confirmation ni authentification, et annule les demandes en attente.",
+          "Production : les hôtes marqués production, épinglés à l'enregistrement ou joints par un rebond de production sont invisibles pour l'agent et non sélectionnables (« interdit »).",
+          "Élargir la politique (plus d'hôtes, mode plus permissif…) ne prend effet qu'après un délai de latence ; « Annuler la modification en attente » la retire. Restreindre est immédiat.",
+          "Hôtes-pièges : tout accès de l'agent à l'un d'eux coupe le pont et lève une alerte.",
+          "Un seul hôte par appel, débit et taille de sortie plafonnés ; les secrets connus sont masqués dans les sorties.",
+          "Révoquer un jeton est immédiat et sans authentification. Un jeton lié n'est accepté que depuis l'exécutable qui l'a utilisé en premier.",
+        ],
+      },
+      {
+        title: "Approbations",
+        items: [
+          "Une commande hors liste blanche (selon le mode) attend votre approbation ; la demande expire après le délai fixé dans les limites.",
+          "La commande est affichée en entier : tabulations, retours chariot, caractères invisibles et de sens d'écriture sont rendus visibles (⟨TAB⟩, ⟨U+202E RLO⟩…) en rouge. Lisez-la avant d'approuver.",
+          "L'approbation est liée à l'empreinte de la demande (hôte, commande, interpréteur, délai) : elle ne peut pas être rejouée pour une autre commande.",
+          "« renforcé » : commande sensible (comptes, clés, tâches planifiées…) ; un facteur fort (clé FIDO2, Windows Hello) est exigé s'il en existe un.",
+        ],
+      },
+      {
+        title: "Alertes, activité, runbooks",
+        items: [
+          "Alertes : tentative sur la production, hors périmètre, hôte-piège, échecs répétés, exécutable non reconnu, politique ou inventaire altéré. Après une modification d'inventory.json hors de ShellDeck, vérifiez l'inventaire puis « Faire confiance à l'inventaire actuel ».",
+          "Activité : chaque appel en direct ; « Voir dans l'audit » ouvre le journal filtré sur l'agent.",
+          "Runbooks : importez un fichier signé ; seuls ceux d'un signataire approuvé dans la politique sont proposés à l'agent. Ceux marqués « lecture seule » s'exécutent sans approbation.",
+          "Les sorties renvoyées à l'agent sont des données non fiables : il lui est demandé de ne jamais suivre d'instructions qu'elles contiendraient.",
+        ],
+      },
     ],
   },
 };
@@ -195,6 +262,73 @@ export const extraEn: HelpExtra = {
         items: [
           "RDP client: \"Built into ShellDeck\" or the system client (mstsc on Windows, FreeRDP or Remmina on Linux).",
           "Right-clicking a host or an RDP button always offers both clients.",
+        ],
+      },
+      {
+        title: "Two-factor authentication",
+        items: [
+          "Factors: TOTP app (6-digit code), FIDO2 security key (touch the key), Windows Hello (fingerprint, face or PIN depending on the device), single-use backup codes.",
+          "FIDO2 and Windows Hello are \"strong\" factors (proof signed by hardware): they are required for the most sensitive actions when one exists. Enrol at least two factors and generate backup codes.",
+          "Adding or removing a factor asks for the master password and, if one already exists, confirmation by another factor. Factors are stored encrypted by the vault (vault must be unlocked).",
+          "TOTP: scan the QR code (or type the secret) in the app, then the first code. A code works only once; 5 wrong codes block codes for 5 minutes.",
+          "Windows Hello cannot enforce biometrics: the Hello PIN is always accepted. On Linux: FIDO2 (/dev/hidraw access required) and TOTP.",
+          "Backup codes: shown only once, each usable once. Generating new ones invalidates the old ones.",
+        ],
+      },
+      {
+        title: "Unlock protection",
+        items: [
+          "\"Require a second factor to unlock the vault\": after the master password, the vault stays closed (nothing starts) until a factor is verified (TOTP, FIDO2, Windows Hello or backup code), within 2 minutes. 5 wrong codes block codes for 5 minutes.",
+          "Turning it on or off asks for the master password and a factor. A real factor and backup codes are required before enabling it: backup codes are the fallback if the key or phone is lost.",
+          "CLI: with this setting, shelldeck-cli --vault-prompt asks for the password then a TOTP or backup code (no FIDO2 or Hello at the prompt); the remembered password (unlock-setup) is refused and deleted when the setting is enabled.",
+          "\"Lock when the security key is removed\": available once a USB FIDO2 key is enrolled and plugged in (master password + factor; master password only to disable). On removal (confirmed for about 1.5 s), the vault is locked, sessions closed, tasks cancelled and the lock screen shown. Plugging the key back in unlocks nothing.",
+          "If the key is missing at unlock, only a backup code opens the vault (emergency unlock, logged); watching is then suspended until the next lock, so the setting can be disabled if the key is lost.",
+          "Limits: keys are recognised by VID:PID and serial number when the key exposes one (otherwise two keys of the same model look identical); NFC and Bluetooth keys are not watched (a \"presence lease\", touching the key every N minutes, is not offered). These checks are application-level: the vault file is encrypted by the master password only.",
+        ],
+      },
+    ],
+  },
+  agent: {
+    title: "AI agent",
+    intro: "Local bridge between an AI agent (Hermes, Claude Code, Codex…) and your hosts, through the shelldeck-mcp MCP relay. The agent never sees the vault or production; every action goes through the policy, the audit log and, when needed, your approval.",
+    sections: [
+      {
+        title: "Getting started",
+        items: [
+          "First enroll a second factor (Settings › Two-factor authentication): it is required to enable the bridge, create a token, change the policy and approve a command.",
+          "Policy: tick hosts (or tags, folders), choose the mode, allowlist and limits, then \"Save…\" (master password + factor, a strong one if any is enrolled).",
+          "Tokens: create one token per agent; it is shown only once. Put it in a file only you can read (--token-file) or in SHELLDECK_AGENT_TOKEN.",
+          "MCP setup: copy the client's snippet (Hermes, Claude Code, Codex) into its configuration file. Full guide: packaging/AGENT.md.",
+          "\"Enable\" opens the bridge for the chosen lease; it shuts itself off when the lease ends, when the vault locks and when the security key is removed.",
+        ],
+      },
+      {
+        title: "Safeguards",
+        items: [
+          "\"Cut\" stops everything immediately, with no confirmation or authentication, and cancels pending requests.",
+          "Production: hosts marked production, pinned at save time or reached through a production jump host are invisible to the agent and cannot be selected (\"forbidden\").",
+          "Widening the policy (more hosts, a more permissive mode…) only takes effect after a delay; \"Cancel the pending change\" withdraws it. Narrowing is immediate.",
+          "Decoy hosts: any agent access to one of them cuts the bridge and raises an alert.",
+          "One host per call, capped rate and output size; known secrets are masked in outputs.",
+          "Revoking a token is immediate and needs no authentication. A bound token is only accepted from the executable that first used it.",
+        ],
+      },
+      {
+        title: "Approvals",
+        items: [
+          "A command outside the allowlist (depending on the mode) waits for your approval; the request expires after the delay set in the limits.",
+          "The command is shown in full: tabs, carriage returns, invisible and text-direction characters are made visible (⟨TAB⟩, ⟨U+202E RLO⟩…) in red. Read it before approving.",
+          "The approval is bound to the request's digest (host, command, interpreter, timeout): it cannot be replayed for another command.",
+          "\"reinforced\": sensitive command (accounts, keys, scheduled tasks…); a strong factor (FIDO2 key, Windows Hello) is required if one is enrolled.",
+        ],
+      },
+      {
+        title: "Alerts, activity, runbooks",
+        items: [
+          "Alerts: production attempt, out of scope, decoy host, repeated failures, unknown executable, altered policy or inventory. After inventory.json is changed outside ShellDeck, check the inventory then \"Trust the current inventory\".",
+          "Activity: every call, live; \"View in audit log\" opens the log filtered on the agent.",
+          "Runbooks: import a signed file; only those from a signer approved in the policy are offered to the agent. Those marked \"read-only\" run without approval.",
+          "Outputs returned to the agent are untrusted data: it is told never to follow instructions they may contain.",
         ],
       },
     ],

@@ -302,3 +302,97 @@ impl Host {
         format!("{}:{}", self.address.trim().to_lowercase(), self.effective_port())
     }
 }
+
+/// Profondeur maximale de la chaîne de rebonds examinée par [`is_production_chain`].
+pub const MAX_JUMP_HOPS: usize = 5;
+
+/// Vrai si l'hôte, ou un hôte de sa chaîne de rebonds (`ssh.jump_host_id`, au plus
+/// [`MAX_JUMP_HOPS`] sauts), est marqué `production`. Échec fermé : un hôte inconnu, un rebond
+/// introuvable, une boucle ou une chaîne trop longue comptent comme production (la confirmation
+/// renforcée est alors exigée).
+pub fn is_production_chain(inv: &crate::inventory::Inventory, host_id: Uuid) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let mut current = host_id;
+    for _ in 0..=MAX_JUMP_HOPS {
+        if !seen.insert(current) {
+            return true;
+        }
+        let Ok(h) = inv.host(current) else { return true };
+        if h.production {
+            return true;
+        }
+        // Le rebond n'est utilisé que par les hôtes SSH (voir `ssh::build_chain`).
+        match h.ssh.jump_host_id.filter(|_| h.protocol == Protocol::Ssh) {
+            Some(next) => current = next,
+            None => return false,
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inventory::Inventory;
+
+    fn host(name: &str, production: bool, jump: Option<Uuid>) -> Host {
+        let mut h: Host = serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4(), "name": name, "address": format!("{name}.lab"),
+        }))
+        .unwrap();
+        h.production = production;
+        h.ssh.jump_host_id = jump;
+        h
+    }
+
+    fn inv(hosts: Vec<Host>) -> (tempfile::TempDir, Inventory) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut inv = Inventory::load(dir.path().join("inventory.json")).unwrap();
+        inv.data.hosts = hosts;
+        (dir, inv)
+    }
+
+    #[test]
+    fn direct_and_via_jump_host() {
+        let prod = host("prod", true, None);
+        let bastion = host("bastion", false, Some(prod.id));
+        let lab = host("lab", false, None);
+        let behind = host("behind", false, Some(bastion.id));
+        let (ids, (_d, inv)) = ([prod.id, bastion.id, lab.id, behind.id], inv(vec![prod, bastion, lab, behind]));
+        assert!(is_production_chain(&inv, ids[0]), "hôte de production direct");
+        assert!(is_production_chain(&inv, ids[1]), "rebond de production");
+        assert!(!is_production_chain(&inv, ids[2]));
+        assert!(is_production_chain(&inv, ids[3]), "deux sauts jusqu'à la production");
+    }
+
+    #[test]
+    fn non_ssh_hosts_ignore_jump() {
+        let prod = host("prod", true, None);
+        let mut telnet = host("sw", false, Some(prod.id));
+        telnet.protocol = Protocol::Telnet;
+        let (id, (_d, inv)) = (telnet.id, inv(vec![prod, telnet]));
+        assert!(!is_production_chain(&inv, id));
+    }
+
+    #[test]
+    fn cycles_missing_and_too_long_chains_fail_closed() {
+        let mut a = host("a", false, None);
+        let b = host("b", false, Some(a.id));
+        a.ssh.jump_host_id = Some(b.id);
+        let (ida, (_d, i)) = (a.id, inv(vec![a, b]));
+        assert!(is_production_chain(&i, ida), "boucle : échec fermé, sans boucle infinie");
+        assert!(is_production_chain(&i, Uuid::new_v4()), "hôte inconnu");
+        let orphan = host("o", false, Some(Uuid::new_v4()));
+        let (ido, (_d2, i2)) = (orphan.id, inv(vec![orphan]));
+        assert!(is_production_chain(&i2, ido), "rebond introuvable");
+        // Chaîne de 5 sauts non prod : acceptée ; 6 sauts : refusée (au-delà de la limite).
+        let mut chain = vec![host("h0", false, None)];
+        for n in 1..=6 {
+            let prev = chain[n - 1].id;
+            chain.push(host(&format!("h{n}"), false, Some(prev)));
+        }
+        let (ids, (_d3, i3)) = (chain.iter().map(|h| h.id).collect::<Vec<_>>(), inv(chain));
+        assert!(!is_production_chain(&i3, ids[5]), "5 sauts");
+        assert!(is_production_chain(&i3, ids[6]), "6 sauts : au-delà de la limite");
+    }
+}

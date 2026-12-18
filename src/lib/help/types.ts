@@ -18,3 +18,5 @@ export interface HelpDoc {
 }
 
 export type HelpBook = Record<HelpKey, HelpDoc>;
+/** Fiches de base (fr.ts, en.ts) : les écrans plus récents (Agent) sont entièrement dans extra.ts. */
+export type HelpBase = Omit<HelpBook, "agent">;

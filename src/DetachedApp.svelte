@@ -32,8 +32,18 @@
     }
   }
 
+  // Activité signalée au minuteur de verrouillage du backend (au plus toutes les 20 s).
+  let lastPing = 0;
+  function activity() {
+    const now = Date.now();
+    if (now - lastPing < 20_000) return;
+    lastPing = now;
+    api.activityPing().catch(() => {});
+  }
+
   // F11 intercepté avant xterm (phase de capture) : il ne part pas vers le serveur.
   function onKeyCapture(e: KeyboardEvent) {
+    activity();
     if (e.key === "F11") {
       e.preventDefault();
       e.stopPropagation();
@@ -62,6 +72,7 @@
   onMount(() => {
     load();
     window.addEventListener("keydown", onKeyCapture, true);
+    window.addEventListener("mousedown", activity, true);
     const unlisten = listen("inventory-changed", () => refreshInventory());
     // Fermeture de la fenêtre = fermeture de ses sessions (comme fermer un onglet).
     const unclose = win.onCloseRequested(async () => {
@@ -72,6 +83,7 @@
     });
     return () => {
       window.removeEventListener("keydown", onKeyCapture, true);
+      window.removeEventListener("mousedown", activity, true);
       unlisten.then((f) => f());
       unclose.then((f) => f());
     };

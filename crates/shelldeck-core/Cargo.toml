@@ -34,6 +34,7 @@ regex = "1"
 portable-pty = "0.9"
 roxmltree = "0.20"
 sha2 = "0.10"
+hmac = "0.12"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 webpki-roots = "1"
@@ -44,6 +45,10 @@ async-trait = "0.1"
 suppaftp = { version = "13", default-features = false, features = ["tokio-rustls-ring", "deprecated"] }
 # Explorateur NFSv3 en Rust pur (portmapper, MOUNT, NFS sur TCP).
 nfs3_client = { version = "0.10", features = ["tokio"] }
+# A2F (module factors) : HMAC-SHA1 du TOTP, vérification ECDSA/Ed25519/RSA des clés FIDO2 et Hello.
+ring = "0.17"
+data-encoding = "2"
+qrcode = { version = "0.15", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -55,7 +60,24 @@ windows-sys = { version = "0.61", features = [
   "Win32_NetworkManagement_WNet",
   "Win32_NetworkManagement_NetManagement",
   "Win32_Storage_FileSystem",
+  # Canal agent (agentlink) : ACL du pipe nommé, identité du processus client.
+  "Win32_Security_Authorization",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+  # A2F : WebAuthn natif (webauthn.dll, chargé dynamiquement), énumération HID des clés FIDO,
+  # premier plan du dialogue Windows Hello.
+  "Win32_Networking_WindowsWebServices",
+  "Win32_System_LibraryLoader",
+  "Win32_Devices_HumanInterfaceDevice",
+  "Win32_Devices_DeviceAndDriverInstallation",
+  "Win32_UI_WindowsAndMessaging",
 ] }
+# A2F : Windows Hello (KeyCredentialManager, WinRT). Même version que celle déjà tirée par Tauri.
+windows = { version = "0.62", features = ["Security_Credentials", "Security_Cryptography", "Storage_Streams"] }
+
+[target.'cfg(unix)'.dependencies]
+# Canal agent (agentlink) : uid effectif pour refuser les pairs d'un autre compte.
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

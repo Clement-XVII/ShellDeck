@@ -48,17 +48,17 @@ cargo build --release --manifest-path rdp-helper/Cargo.toml
 mkdir -p src-tauri/binaries
 cp rdp-helper/target/release/shelldeck-rdp "src-tauri/binaries/shelldeck-rdp-$TRIPLE"
 
-echo "==> Compilation (.deb + AppImage)"
+echo "==> Compilation (.deb + .rpm + AppImage)"
 # Signature des mises à jour : clé dans ~/.shelldeck-signing/updater.key ou SHELLDECK_SIGNING_KEY.
 KEY="${SHELLDECK_SIGNING_KEY:-$HOME/.shelldeck-signing/updater.key}"
 if [ -f "$KEY" ]; then
   export TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
-  npx tauri build --bundles deb,appimage
+  npx tauri build --bundles deb,appimage,rpm
 else
   echo "   (pas de clé de signature : paquets non signés pour la mise à jour automatique)"
-  npx tauri build --bundles deb,appimage --config '{"bundle":{"createUpdaterArtifacts":false}}'
+  npx tauri build --bundles deb,appimage,rpm --config '{"bundle":{"createUpdaterArtifacts":false}}'
 fi
-cargo build --release -p shelldeck-cli
+cargo build --release -p shelldeck-cli -p shelldeck-mcp
 
 OUT="release/ShellDeck-$VERSION-ubuntu-$ARCH"
 rm -rf "$OUT"
@@ -66,13 +66,30 @@ mkdir -p "$OUT"
 cp target/release/bundle/deb/*_"$VERSION"_*.deb "$OUT/"
 cp target/release/bundle/appimage/*_"$VERSION"_*.AppImage "$OUT/"
 cp target/release/shelldeck-cli "$OUT/"
+cp target/release/shelldeck-mcp "$OUT/"
 for sig in target/release/bundle/appimage/*_"$VERSION"_*.AppImage.sig; do [ -f "$sig" ] && cp "$sig" "$OUT/"; done
-chmod +x "$OUT"/*.AppImage "$OUT/shelldeck-cli"
+chmod +x "$OUT"/*.AppImage "$OUT/shelldeck-cli" "$OUT/shelldeck-mcp"
 [ -f packaging/CLI.md ] && cp packaging/CLI.md "$OUT/"
+[ -f packaging/AGENT.md ] && cp packaging/AGENT.md "$OUT/"
 [ -f packaging/LISEZMOI-UBUNTU.txt ] && cp packaging/LISEZMOI-UBUNTU.txt "$OUT/"
 [ -f "packaging/NOUVEAUTES-$VERSION.txt" ] && cp "packaging/NOUVEAUTES-$VERSION.txt" "$OUT/"
 (cd "$OUT" && sha256sum -- * > SHA256SUMS.txt)
 tar -C release -czf "$OUT.tar.gz" "$(basename "$OUT")"
+
+# Fedora / RHEL : même compilation, paquet .rpm (+ AppImage, CLI et relais MCP).
+FOUT="release/ShellDeck-$VERSION-fedora-$(uname -m)"
+rm -rf "$FOUT"
+mkdir -p "$FOUT"
+cp target/release/bundle/rpm/*-"$VERSION"-*.rpm "$FOUT/"
+cp target/release/bundle/appimage/*_"$VERSION"_*.AppImage "$FOUT/"
+for sig in target/release/bundle/appimage/*_"$VERSION"_*.AppImage.sig; do [ -f "$sig" ] && cp "$sig" "$FOUT/"; done
+cp target/release/shelldeck-cli target/release/shelldeck-mcp "$FOUT/"
+chmod +x "$FOUT"/*.AppImage "$FOUT/shelldeck-cli" "$FOUT/shelldeck-mcp"
+[ -f packaging/CLI.md ] && cp packaging/CLI.md "$FOUT/"
+[ -f packaging/AGENT.md ] && cp packaging/AGENT.md "$FOUT/"
+(cd "$FOUT" && sha256sum -- * > SHA256SUMS.txt)
+tar -C release -czf "$FOUT.tar.gz" "$(basename "$FOUT")"
+echo "==> Terminé : $ROOT/$FOUT.tar.gz"
 
 echo
 echo "==> Terminé : $ROOT/$OUT.tar.gz"
