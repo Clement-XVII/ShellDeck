@@ -386,6 +386,9 @@ Bug reports and suggestions are welcome via *issues* and *pull requests*.
 
 - Describe the version, the system and the steps to reproduce; remove any sensitive data
   (addresses, machine names, accounts) from attached logs.
+- The application log (crashes, stuck commands) is `shelldeck.log` in
+  `%LOCALAPPDATA%\local.shelldeck.app\logs\` (portable: `data\logs\` next to the executable;
+  Linux: `~/.local/state/shelldeck/logs/`).
 - Before a *pull request*: `cargo clippy`, `cargo test`, `npm run check`, `npm run check:i18n`
   and `npm run test:ui` must pass.
 - French is the source language of the interface; every new string must have its English

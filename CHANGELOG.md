@@ -28,6 +28,12 @@ All versions are **beta** releases.
 ### Fixes
 - Playbooks: "on failure → continue" now correctly runs the next step.
 - Interface: squashed icons, host form alignment, playbook bar, file explorer remote path.
+- Application froze on the first click (internal deadlock when reading the AI agent status).
+
+### Diagnostics
+- Log file with crash capture (Rust panics, native Windows exceptions) and a watchdog that
+  reports slow or stuck commands: `%LOCALAPPDATA%\local.shelldeck.app\logs\shelldeck.log`
+  (portable: `data\logs\`; Linux: `~/.local/state/shelldeck/logs/`).
 
 ## 0.5.0
 

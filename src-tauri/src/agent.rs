@@ -309,9 +309,13 @@ fn policy_summary(state: &AppState) -> PolicySummary {
 }
 
 fn status(state: &AppState) -> AgentStatus {
+    // Lu dans une instruction à part : un verrou pris dans un littéral de structure reste tenu
+    // jusqu'à la fin de l'instruction, et `policy_summary` reprend le verrou du coffre (blocage
+    // mutuel du fil principal, 0.6.0).
+    let vault_unlocked = state.vault.lock().unwrap().is_unlocked();
     AgentStatus {
         broker: state.agent.broker.status(),
-        vault_unlocked: state.vault.lock().unwrap().is_unlocked(),
+        vault_unlocked,
         default_endpoint: state.agent.endpoint.clone(),
         policy: policy_summary(state),
         integrity: state.agent.integrity.state(),

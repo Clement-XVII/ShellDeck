@@ -391,6 +391,9 @@ Les rapports de bogue et propositions sont les bienvenus via les *issues* et *pu
 
 - Décrivez la version, le système et les étapes pour reproduire ; retirez toute donnée sensible
   (adresses, noms de machines, comptes) des journaux joints.
+- Le journal de l'application (plantages, commandes bloquées) est `shelldeck.log` dans
+  `%LOCALAPPDATA%\local.shelldeck.app\logs\` (portable : `data\logs\` à côté de l'exécutable ;
+  Linux : `~/.local/state/shelldeck/logs/`).
 - Avant une *pull request* : `cargo clippy`, `cargo test`, `npm run check`, `npm run check:i18n`
   et `npm run test:ui` doivent passer.
 - Le français est la langue source de l'interface ; toute nouvelle chaîne doit avoir sa

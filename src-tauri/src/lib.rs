@@ -13,6 +13,7 @@ mod factors;
 mod keywatch;
 mod unlock2fa;
 mod agent;
+mod crashlog;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -1287,14 +1288,22 @@ fn init_state(app: &tauri::App) -> Result<AppState, Box<dyn std::error::Error>> 
     })
 }
 
+/// Enveloppe le routeur des commandes : chaque commande est suivie par le chien de garde du journal
+/// (commande lente ou bloquée, voir `crashlog::track`).
+fn traced<F>(handler: F) -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static
+where
+    F: Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static,
+{
+    move |invoke| {
+        let _t = crashlog::track(invoke.message.command());
+        handler(invoke)
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,russh=warn".into()),
-        )
-        .init();
+    // Journal sur disque + capture des plantages (paniques et exceptions natives).
+    crashlog::init();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -1316,7 +1325,7 @@ pub fn run() {
             keywatch::start(app.handle().clone());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(traced(tauri::generate_handler![
             inventory_get,
             host_save,
             hosts_reorder,
@@ -1327,6 +1336,7 @@ pub fn run() {
             folder_delete,
             csv_preview,
             csv_import,
+            crashlog::logs_open_dir,
             vault_status,
             vault_create,
             vault_unlock,
@@ -1482,7 +1492,7 @@ pub fn run() {
             agent::agent_runbooks,
             agent::agent_runbooks_import,
             agent::agent_mcp_snippet,
-        ])
+        ]))
         .build(tauri::generate_context!())
         .expect("échec du démarrage de ShellDeck")
         .run(|app, event| {
